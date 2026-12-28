@@ -5,8 +5,8 @@ $here = Split-Path $PSScriptRoot; $work = 'C:\hbtest'; $drive = "$work\drive"; $
 $fails = 0
 function Check([string]$What, [bool]$Ok) { if ($Ok) { Write-Host "PASS  $What" -ForegroundColor Green } else { Write-Host "FAIL  $What" -ForegroundColor Red; $script:fails++ } }
 function Put([string]$Path, [string]$Text = 'data') { [void](New-Item -ItemType Directory -Force (Split-Path $Path)); [IO.File]::WriteAllText($Path, $Text) }
-function New-TestDisk([string]$Letter, [int]$MB) {
-    "create vdisk file=`"$work\$Letter.vhd`" maximum=$MB type=expandable", "select vdisk file=`"$work\$Letter.vhd`"", 'attach vdisk', 'create partition primary', "format fs=exfat quick label=TEST$Letter", "assign letter=$Letter" |
+function New-TestDisk([string]$Letter, [int]$MB, [string]$FS = 'exfat') {
+    "create vdisk file=`"$work\$Letter.vhd`" maximum=$MB type=expandable", "select vdisk file=`"$work\$Letter.vhd`"", 'attach vdisk', 'create partition primary', "format fs=$FS quick label=TEST$Letter", "assign letter=$Letter" |
         Set-Content "$work\dp.txt" -Encoding Ascii
     diskpart /s "$work\dp.txt" | Out-Null; if (-not (Test-Path "${Letter}:\")) { throw "test disk $Letter failed" }
 }
@@ -16,7 +16,7 @@ function Run([string[]]$More) {
 }
 
 [void](New-Item -ItemType Directory -Force $work)
-New-TestDisk 'V' 3000; New-TestDisk 'W' 100
+New-TestDisk 'V' 3000; New-TestDisk 'W' 100; New-TestDisk 'N' 3000 'ntfs'
 
 # ---- things that must be saved
 Put "$bob\Documents\letter.txt" 'hello'
@@ -84,6 +84,13 @@ Check 'apps listed' (@(Import-Csv "$root\Reports\Apps.csv").Count -gt 0)
 $after = @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-ItemProperty $ux -ErrorAction SilentlyContinue | Out-String), (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'), @(Get-CimInstance Win32_ShadowCopy).Count) -join '|'
 Check 'power, update and snapshot settings are back as they were' ($before -eq $after -and -not (Test-Path "$env:ProgramData\HonestBackup"))
 if ($before -ne $after) { Write-Host $before; Write-Host '----'; Write-Host $after }
+
+# ---- an NTFS drive can hold encryption and cloud markers, so make sure none reach the backup
+$code = Run '-Destination', 'N:\Backups', '-SourceRoot', $drive, '-Customer', 'Ntfs'
+$n = (Get-ChildItem N:\Backups -Directory)[0].FullName
+$tied = @(Get-ChildItem "$n\Files" -Recurse -Force | Where-Object { $_.Attributes -band ([IO.FileAttributes]::Encrypted -bor [IO.FileAttributes]::ReparsePoint) })
+Check 'NTFS backup holds only plain files' ($code -eq 2 -and -not $tied -and [IO.File]::ReadAllText("$n\Files\C\Users\bob\OneDrive\local.docx") -eq 'kept on this device')
+Write-Host ((Get-Content "$n\RESULT - *.txt") -like 'Copied again*'); $tied | ForEach-Object { Write-Host $_.FullName $_.Attributes }
 
 # ---- robocopy alone should have done nearly all the work
 $again = [int](($res | Where-Object { $_ -like 'Copied again*' }) -replace '\D', '')

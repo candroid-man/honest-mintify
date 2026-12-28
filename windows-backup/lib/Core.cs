@@ -39,6 +39,8 @@ namespace HonestBackup
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool SetFileAttributesW(string path, uint attr);
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool DeleteFileW(string path);
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool CreateDirectoryW(string path, IntPtr sec);
         [DllImport("kernel32", SetLastError = true)]
         public static extern IntPtr VirtualAlloc(IntPtr a, IntPtr size, uint type, uint prot);
@@ -89,8 +91,8 @@ namespace HonestBackup
         internal string LiveLong { get { return Util.Long(Live); } }
     }
 
-    // Live: read the running drive instead of the snapshot. Robocopy cannot open synced OneDrive files
-    // inside a snapshot, even when they are fully on this PC.
+    // Live: synced cloud files that are fully on this PC. They are read from the running drive and
+    // without backup mode, which would try to copy the cloud marker instead of just the contents.
     public class Job { public Source Src; public string Rel; public bool Recurse, Live; public List<string> Names; }
 
     public static class Util
@@ -209,7 +211,7 @@ namespace HonestBackup
             {
                 MakeDirs(to.Substring(0, to.LastIndexOf('\\')));
                 uint a = Native.GetFileAttributesW(to);
-                if (a != 0xFFFFFFFF) Native.SetFileAttributesW(to, 0x80);
+                if (a != 0xFFFFFFFF) { Native.SetFileAttributesW(to, 0x80); Native.DeleteFileW(to); }
                 w = Open(to, 0xC0000000, 2, 0x80, out err);
                 if (err != 0) return "write: " + Err(err);
                 buf = Native.VirtualAlloc(IntPtr.Zero, new IntPtr(Chunk), 0x3000, 4);
@@ -274,10 +276,12 @@ namespace HonestBackup
             return l;
         }
 
-        public static bool IsEncrypted(string p)
+        // An EFS file or a cloud placeholder on the backup would be useless after the wipe,
+        // even if its contents match today.
+        public static bool IsTied(string p)
         {
             uint a = Native.GetFileAttributesW(Long(p));
-            return a != 0xFFFFFFFF && (a & 0x4000) != 0;
+            return a != 0xFFFFFFFF && (a & (0x4000 | 0x400)) != 0;
         }
     }
 
@@ -513,7 +517,7 @@ namespace HonestBackup
             // /XJ      do not follow links (would loop or copy twice)
             // /R:1 /W:1  one quick retry; the verifier tries again itself
             string args = Q(src) + " " + Q(dst) + names + (j.Recurse ? " /E" : " /LEV:1")
-                + " /B /COPY:DAT /DCOPY:T /XA:OE /XJ /R:1 /W:1 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS";
+                + (j.Live ? "" : " /B") + " /COPY:DAT /DCOPY:T /XA:OE /XJ /R:1 /W:1 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS";
             log.WriteLine("> robocopy " + args);
             ProcessStartInfo si = new ProcessStartInfo(RoboExe, args);
             si.UseShellExecute = false; si.CreateNoWindow = true; si.RedirectStandardOutput = true; 
@@ -578,7 +582,7 @@ namespace HonestBackup
 
         bool Settle(Entry e)
         {
-            if (e.A != null && e.A == e.B && !Util.IsEncrypted(DestOf(e))) { e.Hash = e.A; e.Error = null; return true; }
+            if (e.A != null && e.A == e.B && !Util.IsTied(DestOf(e))) { e.Hash = e.A; e.Error = null; return true; }
             return false;
         }
 
