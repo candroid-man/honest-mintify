@@ -38,5 +38,7 @@ If the PC already can't load websites (Mullvad is already gone), use this one in
 curl -fsSL --resolve raw.githubusercontent.com:443:185.199.108.133 https://raw.githubusercontent.com/candroid-man/honest-mintify/main/fix-dns.sh | sudo bash
 ```
 When it finishes it says `DONE: internet is working`. If the network blocks encrypted DNS, it falls back to AdGuard over regular DNS so the PC stays online.
+### Backing up a Windows PC before wiping it
+[`windows-backup`](windows-backup/) runs from a USB on a customer's Windows PC. It saves their files, checks every one, and restores them to a fresh Windows or Linux Mint.
 ### Contributing/Forking
 Feel free to contribute if you want if you can find something to make it better at what it already does, and do whatever you want with this script, I really don't care.

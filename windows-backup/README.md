@@ -1,0 +1,55 @@
+# Windows pre-wipe backup
+
+Backs up a customer's Windows 10 or 11 PC before a wipe, checks every file against the original, and restores to a fresh Windows **or** Linux Mint.
+
+## Set up the USB (once)
+Copy the whole `windows-backup` folder onto a USB drive formatted as **exFAT** or **NTFS**. FAT32 cannot hold files over 4 GB.
+
+## Back up
+1. Sign in to the customer's Windows account, plug in the charger and the USB (and their storage drive, if you are using one).
+2. Double-click `Start-Backup.cmd` and accept the administrator prompt.
+3. Pick the drive to save to, type a name or ticket number, and answer the questions.
+4. If a browser has saved passwords, do that step **with the customer**, since the browser asks for their Windows PIN.
+5. After that it runs by itself. Do not wipe until you see the result:
+
+| Result | Meaning |
+| --- | --- |
+| **SAFE TO WIPE** | Every file was copied and matches the original. |
+| **READ BEFORE WIPING** | Every file matches, but something needs a human: cloud-only files, passwords not exported, a drive you skipped. |
+| **DO NOT WIPE** | Something could not be copied or read. It is named on screen and in the `RESULT` file. |
+
+If it is interrupted, run it again with the same drive and it offers to continue.
+
+`SAFE TO WIPE` covers what the script can see. Before wiping, still open the backup, look at a few files, and ask the customer if anything unusual lives on the PC.
+
+## Restore
+The backup carries its own restore scripts in `Restore tools`.
+
+* **Windows:** sign in as the customer and double-click `Start-Restore.cmd`.
+* **Linux Mint:** open a terminal in that folder and run `bash restore-mint.sh` (no sudo).
+
+Both put the personal folders back, check them, and never overwrite an existing file. Both can restore Firefox. For other browsers, import the files in `Browsers`. App settings (`AppData`), other drives, and folders outside the user's own stay in the backup and are listed for you.
+
+## What is copied
+Everything on the internal drives **except** Windows, installed programs, caches and temporary files. Unfamiliar folders are kept. Document-type files inside `Program Files` are kept too, because old shop and accounting software stores data there. The exact rules are in [`lib/Rules.ps1`](lib/Rules.ps1), and each backup lists what was left out in `Reports`.
+
+* Online-only OneDrive, iCloud or Dropbox files are never downloaded. They are listed in `Reports\Cloud-only files.csv`.
+* Files that are open (such as Outlook mail) are copied from a frozen snapshot of the drive.
+* Files encrypted with Windows EFS are saved decrypted, because they could never be opened after a wipe. This works for the signed-in user's files; others are reported as problems.
+
+## Browser passwords
+Chrome, Edge and similar browsers lock saved passwords to the Windows install, so copying their folders does not bring passwords back. The script counts the saved passwords in each profile, walks you through the browser's own export, and reports any that were not captured. Passkeys may not be part of an export. Other Windows users must sign in themselves for theirs.
+
+**Exported passwords are plain text.** Keep the drive with you, and say yes when the restore script offers to delete them. Files deleted from a USB can sometimes be recovered, so format a shop USB between customers.
+
+## What it cannot do
+* It cannot stop someone holding down the power button, or Windows restarting for an update that had already begun.
+* Drives locked with BitLocker have to be unlocked first.
+* Windows in S mode blocks scripts.
+* A failing drive should be cloned with a dedicated tool first. The script warns when Windows reports one.
+
+## Options
+Run from an administrator PowerShell: `.\Backup.ps1 -SkipGames` leaves out Steam, Epic and Xbox installs on data drives, and `-Destination E:\Somewhere` skips the drive list.
+
+## Tests
+`tests/Test-Backup.ps1` runs on a real Windows machine for every change, against an exFAT disk. The backup it makes is then restored on Linux by `tests/test-mint-restore.sh`.

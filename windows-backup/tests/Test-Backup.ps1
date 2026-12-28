@@ -1,0 +1,126 @@
+# End-to-end test on a real Windows machine: builds a fake customer drive with every nasty case we
+# know of, backs it up to an exFAT disk, damages things, restores, and checks. Needs admin rights.
+$ErrorActionPreference = 'Stop'
+$here = Split-Path $PSScriptRoot; $work = 'C:\hbtest'; $drive = "$work\drive"; $bob = "$drive\Users\bob"
+$fails = 0
+function Check([string]$What, [bool]$Ok) { if ($Ok) { Write-Host "PASS  $What" -ForegroundColor Green } else { Write-Host "FAIL  $What" -ForegroundColor Red; $script:fails++ } }
+function Put([string]$Path, [string]$Text = 'data') { [void](New-Item -ItemType Directory -Force (Split-Path $Path)); [IO.File]::WriteAllText($Path, $Text) }
+function New-TestDisk([string]$Letter, [int]$MB) {
+    "create vdisk file=`"$work\$Letter.vhd`" maximum=$MB type=expandable", "select vdisk file=`"$work\$Letter.vhd`"", 'attach vdisk', 'create partition primary', "format fs=exfat quick label=TEST$Letter", "assign letter=$Letter" |
+        Set-Content "$work\dp.txt" -Encoding Ascii
+    diskpart /s "$work\dp.txt" | Out-Null; if (-not (Test-Path "${Letter}:\")) { throw "test disk $Letter failed" }
+}
+function Run([string[]]$More) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here\Backup.ps1" -Unattended @More | Out-Host
+    $LASTEXITCODE
+}
+
+[void](New-Item -ItemType Directory -Force $work)
+New-TestDisk 'V' 3000; New-TestDisk 'W' 100
+
+# ---- things that must be saved
+Put "$bob\Documents\letter.txt" 'hello'
+Put "$bob\Documents\empty.txt" ''
+$uni = "$bob\Pictures\Caf$([char]0xE9) $([char]0x65E5)$([char]0x672C) $([char]0xD83D)$([char]0xDE00).jpg"; Put $uni 'picture'
+Put "$bob\Documents\hidden.txt"; (Get-Item "$bob\Documents\hidden.txt").Attributes = 'Hidden,System'
+Put "$bob\Documents\oldoffline.txt"; attrib +o "$bob\Documents\oldoffline.txt"
+$deep = "$bob\Documents"; 1..12 | ForEach-Object { $deep += '\' + ('long folder name {0:00}' -f $_) }; [void](cmd /c mkdir "\\?\$deep"); [IO.File]::WriteAllText("$work\t", 'deep'); cmd /c copy "$work\t" "\\?\$deep\deep.txt" | Out-Null
+$rnd = New-Object byte[] (200MB); (New-Object Random 1).NextBytes($rnd); [IO.File]::WriteAllBytes("$bob\Videos.bin", $rnd)
+1..3000 | ForEach-Object { Put "$bob\Music\lots\$($_ % 50)\$_.txt" "$_" }
+Put "$bob\Private\diary.txt" 'secret'; icacls "$bob\Private" /inheritance:r /grant 'SYSTEM:(OI)(CI)F' | Out-Null
+Put "$drive\OddFolder\customers.dat"
+Put "$drive\Program Files\OldShop\shop.mdb"; Put "$drive\Program Files\OldShop\shop.exe"
+Put "$drive\Windows.old\Users\sam\Documents\old.txt"
+Put "$bob\AppData\Roaming\SomeApp\settings.ini"
+Put "$bob\Documents\open.pst" 'mail'; $lock = [IO.File]::Open("$bob\Documents\open.pst", 'Open', 'ReadWrite', 'None')
+Put "$bob\Documents\efs.txt" 'was encrypted'; cipher /e "$bob\Documents\efs.txt" | Out-Null
+$efs = ((Get-Item "$bob\Documents\efs.txt").Attributes -band [IO.FileAttributes]::Encrypted) -ne 0; Write-Host "EFS available: $efs"
+# ---- things that must not
+Put "$drive\Windows\System32\x.dll"; Put "$drive\pagefile.sys"; Put "$bob\AppData\Local\Temp\junk.tmp"; Put "$bob\AppData\Local\Google\Chrome\User Data\Default\Cache\c1"
+Put "$work\elsewhere\e.txt"; cmd /c mklink /j "$bob\Documents\linked" "$work\elsewhere" | Out-Null
+python "$PSScriptRoot\make-dbs.py" "$bob\AppData"; if ($LASTEXITCODE) { throw 'python failed' }
+# ---- OneDrive
+$od = "$bob\OneDrive"; Put "$od\local.docx" 'kept on this device'; Put "$od\sub\local2.docx" 'also local'
+$cloud = $true
+try { Add-Type -Path "$PSScriptRoot\CloudFiles.cs"; [CloudFiles]::Register($od); [CloudFiles]::KeptLocal("$od\local.docx"); [CloudFiles]::OnlineOnly($od, 'online.docx', 5000000) }
+catch { $cloud = $false; Write-Host "Cloud Files API not usable here: $($_.Exception.Message)" }
+Check 'real cloud placeholders could be created for this test' $cloud
+if ($cloud) { attrib "$od\*" }
+
+$ux = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+$before = @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-ItemProperty $ux -ErrorAction SilentlyContinue | Out-String), (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'), @(Get-CimInstance Win32_ShadowCopy).Count) -join '|'
+
+# ---- run it
+$code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'Test: Person/1'
+$root = (Get-ChildItem V:\Backups -Directory)[0].FullName; $f = "$root\Files\C"; $b = "$f\Users\bob"
+Write-Host '--- result file'; $res = Get-Content "$root\RESULT - *.txt"; $res | Out-Host
+Write-Host '--- first robocopy lines'; Get-Content "$root\Reports\Copy log.txt" -TotalCount 12 | Out-Host
+Check 'verdict is READ BEFORE WIPING (exit 2)' ($code -eq 2 -and (Test-Path "$root\RESULT - READ BEFORE WIPING.txt"))
+foreach ($p in 'Documents\letter.txt', 'Documents\empty.txt', 'Documents\hidden.txt', 'Documents\oldoffline.txt', 'Documents\open.pst', 'Documents\efs.txt', 'Private\diary.txt', 'OneDrive\local.docx', 'OneDrive\sub\local2.docx', 'AppData\Roaming\SomeApp\settings.ini') { Check "saved: $p" ([IO.File]::Exists("$b\$p")) }
+Check 'saved: unicode name' ([IO.File]::Exists($uni.Replace($bob, $b)))
+Check 'saved: very long path' ((cmd /c type "\\?\$($deep.Replace($bob, $b))\deep.txt") -eq 'deep')
+Check 'saved: large file' ((Get-FileHash "$b\Videos.bin").Hash -eq (Get-FileHash "$bob\Videos.bin").Hash)
+Check 'saved: 3000 small files' (@(Get-ChildItem "$b\Music" -Recurse -File).Count -eq 3000)
+Check 'saved: unknown folder, shop data, old Windows user' ((Test-Path "$f\OddFolder\customers.dat") -and (Test-Path "$f\Program Files\OldShop\shop.mdb") -and (Test-Path "$f\Windows.old\Users\sam\Documents\old.txt"))
+Check 'open file has its contents' ([IO.File]::ReadAllText("$b\Documents\open.pst") -eq 'mail')
+Check 'EFS copy is readable and not encrypted' ([IO.File]::ReadAllText("$b\Documents\efs.txt") -eq 'was encrypted' -and -not ((Get-Item "$b\Documents\efs.txt").Attributes -band [IO.FileAttributes]::Encrypted))
+foreach ($p in "$f\Windows", "$f\pagefile.sys", "$f\Program Files\OldShop\shop.exe", "$b\AppData\Local\Temp", "$b\AppData\Local\Google\Chrome\User Data\Default\Cache", "$b\Documents\linked", "$b\OneDrive\online.docx") { Check "left out: $($p.Replace($root, ''))" (-not (Test-Path $p)) }
+if ($cloud) {
+    Check 'online-only file reported' ((Get-Content "$root\Reports\Cloud-only files.csv" -Raw) -like '*online.docx*')
+    Check 'online-only file was not downloaded' ((Get-Item "$od\online.docx").Attributes -band [IO.FileAttributes]::Offline)
+}
+Check 'link reported' (($res -join "`n") -like '*Documents\linked*')
+Check 'uncaptured passwords reported with the right count' (($res -join "`n") -like '*PASSWORDS NOT CAPTURED: bob / Chrome / Default, 2 saved*')
+$html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Chrome*.html")[0].FullName)
+Check 'Chrome bookmarks converted' ($html -like "*Caf$([char]0xE9) &amp; &lt;Shop&gt;*" -and ([regex]::Matches($html, '<A HREF')).Count -eq 2)
+$html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Firefox*.html")[0].FullName)
+Check 'Firefox bookmarks converted' (([regex]::Matches($html, 'fox\.example')).Count -eq 1 -and $html -like '*Bookmarks Toolbar*')
+Check 'Firefox passwords counted as captured' ((Import-Csv "$root\Reports\Browsers.csv" | Where-Object Browser -eq Firefox).'Passwords captured' -like 'yes*')
+Write-Host '--- apps'; Import-Csv "$root\Reports\Apps.csv" | Format-Table Name, Kind, 'On Linux Mint' | Out-String -Width 160 | Out-Host
+Check 'apps listed' (@(Import-Csv "$root\Reports\Apps.csv").Count -gt 0)
+$after = @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-ItemProperty $ux -ErrorAction SilentlyContinue | Out-String), (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'), @(Get-CimInstance Win32_ShadowCopy).Count) -join '|'
+Check 'power, update and snapshot settings are back as they were' ($before -eq $after -and -not (Test-Path "$env:ProgramData\HonestBackup"))
+if ($before -ne $after) { Write-Host $before; Write-Host '----'; Write-Host $after }
+
+# ---- robocopy alone should have done nearly all the work
+$again = [int](($res | Where-Object { $_ -like 'Copied again*' }) -replace '\D', '')
+Check "robocopy handled almost everything (second pass: $again)" ($again -le 6)
+
+# ---- verifier must notice damage, repair it, and refuse when it cannot
+. "$here\lib\Common.ps1"; . "$here\lib\Protect.ps1"; Import-Core
+function New-Entry($s, $rel) { $e = New-Object HonestBackup.Entry; $e.Src = $s; $e.Rel = "C\$rel"; $e }
+$s = New-Object HonestBackup.Source; $s.Name = 'C'; $s.Live = "$drive\"
+[IO.File]::WriteAllText("$b\Documents\letter.txt", 'hellO'); Remove-Item "$f\OddFolder\customers.dat"
+$v = New-Object HonestBackup.Verifier; $v.DestFiles = "$root\Files"; $v.Files = New-Object 'Collections.Generic.List[HonestBackup.Entry]'
+foreach ($r in 'Users\bob\Documents\letter.txt', 'OddFolder\customers.dat', 'Users\bob\Documents\open.pst', 'Users\bob\nope.txt', 'Users\bob\Documents\empty.txt') { $v.Files.Add((New-Entry $s $r)) }
+Watch-Worker $v 0 { 0 } { 'verify' }
+Check 'damaged and missing copies are detected and repaired' ($v.Recopied -eq 2 -and [IO.File]::ReadAllText("$b\Documents\letter.txt") -ceq 'hello' -and (Test-Path "$f\OddFolder\customers.dat"))
+Check 'unreadable original is reported as a problem' ($v.Bad -eq 1 -and $v.Files[2].Error)
+Check 'deleted original is reported' ($v.Vanished -eq 1)
+
+# ---- crash cleanup: protection left on by a killed run is undone by the next one
+[void](Start-Protection); [HonestBackup.KeepAwake]::Stop()
+Check 'protection switches plan and pauses updates' ((powercfg /getactivescheme) -like '*Honest Backup*' -and (Get-ItemProperty $ux).PauseUpdatesExpiryTime)
+
+# ---- resume
+Get-ChildItem "$root\RESULT*" | Remove-Item; Set-Content "$root\RESULT - NOT FINISHED.txt" 'x'; Remove-Item "$b\Videos.bin"
+$code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'Test'
+Check 'interrupted backup resumes in the same folder' ($code -eq 2 -and @(Get-ChildItem V:\Backups -Directory).Count -eq 1 -and (Test-Path "$b\Videos.bin"))
+Check 'left-over settings were cleaned up' ((powercfg /getactivescheme) -notlike '*Honest Backup*' -and -not (Test-Path "$env:ProgramData\HonestBackup"))
+
+# ---- the whole real C: drive onto a disk that is far too small: scans everything, copies nothing
+$code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
+Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))
+
+# ---- restore to Windows
+$lock.Close(); $t = "$work\newuser"; Put "$t\Documents\letter.txt" 'newer file, do not touch'
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t | Out-Host
+Check 'restore never overwrites, and says so' ($LASTEXITCODE -eq 1 -and [IO.File]::ReadAllText("$t\Documents\letter.txt") -like 'newer*' -and @(Get-Content "$t\Restore problems.txt").Count -eq 1)
+Remove-Item $t -Recurse -Force
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t | Out-Host
+Check 'clean restore checks out' ($LASTEXITCODE -eq 0 -and (Test-Path "$t\Restored OneDrive\local.docx") -and (Test-Path "$t\Pictures"))
+
+# hand the backup to the Linux job
+tar -cf "$env:GITHUB_WORKSPACE\backup.tar" -C V:\Backups (Split-Path $root -Leaf)
+if ($cloud) { [CloudFiles]::Unregister($od) }
+Write-Host "`n$fails failed"; exit [int]($fails -gt 0)

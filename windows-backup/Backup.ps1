@@ -1,0 +1,245 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Backs up a customer's Windows PC before a wipe, then checks every single file.
+.DESCRIPTION
+  Start it with Start-Backup.cmd from the USB drive. Options are only needed for special cases.
+.PARAMETER Destination
+  Folder to back up into. Without it you pick a drive from a list.
+.PARAMETER SkipGames
+  Leave out Steam/Epic/Xbox game installs on data drives (they can be downloaded again).
+.PARAMETER SourceRoot
+  For testing: treat this folder as if it were the whole C: drive.
+#>
+[CmdletBinding()]
+param([string]$Destination, [string]$Customer, [switch]$SkipGames, [switch]$Unattended, [string]$SourceRoot)
+
+$ErrorActionPreference = 'Stop'
+foreach ($f in 'Common', 'Rules', 'Protect', 'Browsers', 'Apps') { . "$PSScriptRoot\lib\$f.ps1" }
+
+$Version = '1.0'
+$Problems = New-Object Collections.ArrayList    # any of these means: do not wipe
+$Notes    = New-Object Collections.ArrayList    # read these before wiping
+$SysDrive = $env:SystemDrive
+$exit = 1; $guard = $null; $Root = $null
+
+function Get-Drives {
+    foreach ($v in Get-Volume | Where-Object DriveLetter) {
+        $part = Get-Partition -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue
+        if (-not $part) { continue }   # Google Drive and similar pretend drives have no partition
+        $disk = Get-Disk -Number $part.DiskNumber -ErrorAction SilentlyContinue
+        [pscustomobject]@{ Letter = "$($v.DriveLetter):"; Label = $v.FileSystemLabel; FS = $v.FileSystem; Size = $v.Size; Free = $v.SizeRemaining
+            Disk = $part.DiskNumber; Bus = [string]$disk.BusType; Model = $disk.FriendlyName }
+    }
+}
+
+try {
+    Assert-Admin
+    Say "`n  Honest Repair - pre-wipe backup $Version`n" Cyan
+    try { Import-Core } catch { Die "The copy engine could not start: $($_.Exception.Message)" }
+    Stop-Protection     # cleans up after a run that was cut short
+
+    # ---------------------------------------------------------------- choose drives
+    Section 'Drives'
+    $drives = @(Get-Drives); $sys = $drives | Where-Object Letter -eq $SysDrive
+    if ($Destination) {
+        $Destination = [IO.Path]::GetFullPath($Destination)
+        $target = $drives | Where-Object Letter -eq $Destination.Substring(0, 2)
+        if (-not $target) { Die "$Destination is not on a local or USB drive." }
+    } else {
+        $choices = @($drives | Where-Object { $_.Disk -ne $sys.Disk -and $_.Size -gt 1GB })
+        if (-not $choices) { Die 'No other drive found. Plug in the USB or customer drive and start again.' }
+        $here = $PSScriptRoot.Substring(0, 2)
+        $choices = @($choices | Sort-Object { $_.Letter -ne $here }, Letter)
+        $target = Pick 'Save the backup to' $choices { param($d) "$($d.Letter) $($d.Label)  $(Size $d.Free) free of $(Size $d.Size)  $($d.FS)  $($d.Model)$(if ($d.Letter -eq $here) { '  (this USB)' })" }
+        $Destination = "$($target.Letter)\Backups"
+    }
+    if ($target.Disk -eq $sys.Disk -and -not $SourceRoot) { Die "$($target.Letter) is on the same physical disk as Windows. Wiping would destroy the backup." }
+    if (-not $target.FS) { Die "$($target.Letter) is locked or not formatted." }
+
+    $roots = @()
+    if ($SourceRoot) { $roots += @{ Name = 'C'; Live = $SourceRoot.TrimEnd('\') + '\'; Drive = $SourceRoot.Substring(0, 2) } }
+    else {
+        $roots += @{ Name = $SysDrive[0]; Live = "$SysDrive\"; Drive = $SysDrive }
+        foreach ($d in $drives | Where-Object { $_.Letter -ne $SysDrive -and $_.Disk -ne $target.Disk -and $_.Bus -ne 'USB' -and $_.FS }) {
+            if (Ask "Also back up $($d.Letter) $($d.Label) ($(Size ($d.Size - $d.Free)) used)?" $true) { $roots += @{ Name = $d.Letter[0]; Live = "$($d.Letter)\"; Drive = $d.Letter } }
+            else { [void]$Notes.Add("Drive $($d.Letter) $($d.Label) was NOT backed up (your choice). Do not wipe it.") }
+        }
+        foreach ($p in Get-Partition | Where-Object { -not $_.DriveLetter -and $_.Type -eq 'Basic' -and $_.DiskNumber -ne $target.Disk -and $_.Size -gt 2GB }) {
+            [void]$Notes.Add("Disk $($p.DiskNumber) has a $(Size $p.Size) partition without a drive letter. It was NOT backed up; look inside before wiping.")
+        }
+    }
+
+    if (-not $Customer) { $Customer = if ($Unattended) { 'Customer' } else { Read-Host '   ? Customer name or ticket number' } }
+    $Customer = SafeName $Customer; if (-not $Customer) { $Customer = 'Customer' }
+
+    $resume = $null
+    foreach ($o in @(Get-ChildItem -LiteralPath $Destination -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) })) {
+        if (Ask "Continue the unfinished backup '$($o.Name)'?" $true) { $resume = $o.FullName; break }
+    }
+    $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}' -f $Customer, $env:COMPUTERNAME, (Get-Date)) }
+    $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'; $PwDir = Join-Path $BrowserDir 'Passwords'
+
+    # ---------------------------------------------------------------- health checks
+    Section 'Checking this PC'
+    foreach ($d in Get-PhysicalDisk -ErrorAction SilentlyContinue) {
+        if ($d.HealthStatus -ne 'Healthy') {
+            Warn "Drive '$($d.FriendlyName)' reports: $($d.HealthStatus). It may be failing."
+            [void]$Notes.Add("Drive '$($d.FriendlyName)' reports $($d.HealthStatus). Consider replacing it instead of reinstalling onto it.")
+            if (-not (Ask 'A long copy can finish off a dying drive; cloning it first is safer. Carry on anyway?' $false)) { Die 'Stopped so the drive can be cloned first.' }
+        }
+    }
+    foreach ($e in Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue) {
+        if ($e.ProtectionStatus -eq 2 -and $e.DriveLetter -ne $target.Letter) { [void]$Problems.Add("Drive $($e.DriveLetter) is locked by BitLocker and could not be read.") }
+        if ($e.ProtectionStatus -eq 1 -and $e.DriveLetter -eq $target.Letter) { [void]$Notes.Add("The backup drive uses BitLocker. Linux Mint will ask for its password or recovery key.") }
+    }
+    if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -and
+        -not (Ask 'Windows is waiting to restart for an update. Restarting first is safest. Carry on without restarting?' $true)) { Die 'Restart the PC, then run this again.' }
+    while (-not $Unattended -and @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Where-Object BatteryStatus -eq 1)) {
+        if (Ask 'Running on battery. Plug in the charger. Continue on battery anyway?' $false) { break }
+    }
+    $guard = Start-Protection
+    Good 'Sleep, lid close and Windows Update are on hold until this finishes.'
+
+    # ---------------------------------------------------------------- snapshot and scan
+    Section 'Finding every file'
+    $scan = New-Object HonestBackup.Scanner
+    $scan.ClusterSize = [math]::Max(4096, [long](Get-CimInstance Win32_Volume -Filter "DriveLetter='$($target.Letter)'").BlockSize)
+    foreach ($r in $roots) {
+        $s = New-Object HonestBackup.Source; $s.Name = [string]$r.Name; $s.Live = $r.Live; $s.RoboRoot = $r.Live
+        $snap = New-Snapshot $r.Drive $guard
+        if ($snap) { $below = $r.Live.Substring(3); $s.Snap = $snap.Device + $below; $s.RoboRoot = Join-Path $snap.Link $below; Good "$($r.Drive) frozen, so files in use are copied too." }
+        else { [void]$Notes.Add("$($r.Drive) was copied without a snapshot. Files that were open may be listed as problems.") }
+        $scan.Sources.Add($s)
+    }
+    $skip = $SkipFolders; if ($SkipGames) { $skip += $GameFolders }
+    $scan.SetRules($skip, $DataOnlyFolders, $KeepFolders, $SkipFiles, $DataTypes, $(if ($SourceRoot) { $Destination } else { $null }))
+    Watch-Worker $scan 0 { 0 } { '{0:N0} files, {1} ' -f $scan.Count, (Size $scan.Bytes) }
+    foreach ($p in $scan.Problems) { [void]$Problems.Add("$($p.Path): $($p.Reason)") }
+    $cloudBytes = ($scan.CloudOnly | Measure-Object Size -Sum).Sum
+    Good ('{0:N0} files to save, {1}.' -f $scan.Count, (Size $scan.Bytes))
+    if ($scan.CloudOnly.Count) {
+        Warn ('{0:N0} files ({1}) exist only in OneDrive or another cloud and are not on this PC. They are left alone and listed in the report.' -f $scan.CloudOnly.Count, (Size $cloudBytes))
+        [void]$Notes.Add(('{0:N0} files ({1}) are online-only and are NOT in this backup. Make sure the customer can sign in to that cloud account. See Reports\Cloud-only files.csv.' -f $scan.CloudOnly.Count, (Size $cloudBytes)))
+    }
+    foreach ($l in $scan.Links) { [void]$Notes.Add("$($l.Path) is a link to another location. Check that the real folder was backed up.") }
+    if (-not $scan.Count) { Die 'No files were found to back up.' }
+
+    # Documents, Desktop and so on can be pointed at a network share or a drive we are not copying.
+    if (-not $SourceRoot) {
+        $covered = @($roots | ForEach-Object { $_.Live })
+        foreach ($h in Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' }) {
+            $k = $h.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'); if (-not $k) { continue }
+            foreach ($n in 'Desktop', 'Personal', 'My Pictures', 'My Music', 'My Video', '{374DE290-123F-4565-9164-39C4925E467B}') {
+                $v = [string]$k.GetValue($n, '', 'DoNotExpandEnvironmentNames')
+                if ($v -and $v -notlike '%*' -and -not ($covered | Where-Object { $v.StartsWith($_, 'OrdinalIgnoreCase') })) { [void]$Notes.Add("A user's '$n' folder lives at $v, which was NOT backed up.") }
+            }
+        }
+    }
+
+    # ---------------------------------------------------------------- will it fit?
+    Section 'Checking space'
+    $free = (New-Object IO.DriveInfo $target.Letter).AvailableFreeSpace
+    # Whole clusters per file (this matters a lot on big exFAT drives), plus 2% and 1 GB to spare.
+    $need = [long]($scan.NeededBytes * 1.02) + 1GB
+    if ($resume) { $need -= [HonestBackup.Util]::AlreadyCopied($scan.Files, $FilesDir, $scan.ClusterSize) }
+    Say "   Needs $(Size $need), $($target.Letter) has $(Size $free) free."
+    if ($need -gt $free) {
+        Say '   Biggest folders:'
+        foreach ($x in [HonestBackup.Util]::Largest($scan.Files, 4, 12)) { Say ('     {0,10}  {1}' -f (Size $x.Value), $x.Key) }
+        Die "Not enough space: $(Size ($need - $free)) short. Nothing was copied. Use a bigger drive$(if (-not $SkipGames) { ', or leave out game installs with -SkipGames' })."
+    }
+    if ($target.FS -eq 'FAT32' -and $scan.LargestFile -ge 4GB - 1) { Die 'The backup drive is FAT32, which cannot hold files over 4 GB, and this PC has some. Reformat it as exFAT or NTFS.' }
+    Good 'It fits.'
+
+    # ---------------------------------------------------------------- reports, browsers, passwords
+    foreach ($d in $FilesDir, $Reports, $PwDir) { [void](New-Item -ItemType Directory -Force $d) }
+    Get-ChildItem -LiteralPath $Root -Filter 'RESULT - *.txt' | Remove-Item
+    "This backup did not finish. DO NOT WIPE THE PC.`r`nRun Start-Backup.cmd again with this drive to continue it." | Set-Content -LiteralPath (Join-Path $Root 'RESULT - NOT FINISHED.txt')
+    $scan.CloudOnly | Select-Object Path, Size | Export-Csv (Join-Path $Reports 'Cloud-only files.csv') -NoTypeInformation -Encoding UTF8
+    $scan.Skipped   | Select-Object Path, Reason | Export-Csv (Join-Path $Reports 'Left out on purpose.csv') -NoTypeInformation -Encoding UTF8
+
+    Section 'Installed apps'
+    try { $apps = @(Export-Apps $Reports); Good "$($apps.Count) apps listed in Reports\Apps.csv." }
+    catch { $apps = @(); Warn $_.Exception.Message; [void]$Notes.Add("The app list failed: $($_.Exception.Message)") }
+
+    Section 'Browsers'
+    $browsers = @()
+    $src = $scan.Sources[0]
+    $users = @(Get-ChildItem -LiteralPath (Join-Path $src.Live 'Users') -Directory -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin 'Default', 'Default User', 'All Users', 'Public', 'defaultuser0' })
+    try {
+        $browsers = @(Export-Browsers $users $src $BrowserDir)
+        foreach ($b in $browsers) { Say ("   {0} / {1} / {2}: {3} bookmarks, {4} passwords" -f $b.User, $b.Browser, $b.Profile, $b.Bookmarks, $b.Logins) }
+        # The elevated window may belong to a different administrator, so ask who owns the desktop.
+        $me = $env:USERNAME
+        $ex = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Select-Object -First 1
+        if ($ex) {
+            $sid = (Invoke-CimMethod -InputObject $ex -MethodName GetOwnerSid).Sid
+            $path = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").LocalPath
+            if ($path) { $me = Split-Path $path -Leaf }
+        }
+        if ($browsers) { Request-Passwords $browsers $me $PwDir } else { Say '   No browser profiles found.' }
+    } catch { Warn $_.Exception.Message; [void]$Notes.Add("The browser step failed, so passwords and bookmarks may be missing: $($_.Exception.Message)") }
+    $browsers | Select-Object User, Browser, Profile, Bookmarks, Logins, @{ n = 'Passwords captured'; e = { $_.Captured } }, CsvRows, Note | Export-Csv (Join-Path $Reports 'Browsers.csv') -NoTypeInformation -Encoding UTF8
+    foreach ($b in $browsers) {
+        if ($b.Captured -eq 'NO') { [void]$Notes.Add("PASSWORDS NOT CAPTURED: $($b.User) / $($b.Browser) / $($b.Profile), $(if ($b.Logins -lt 0) { 'unknown number' } else { $b.Logins }) saved. $($b.Note)") }
+        elseif ($b.CsvRows -and $b.Note) { [void]$Notes.Add("$($b.User) / $($b.Browser) / $($b.Profile): $($b.Note)") }
+        if ($b.Bookmarks -lt 0) { [void]$Notes.Add("Bookmarks not converted: $($b.User) / $($b.Browser) / $($b.Profile). The browser's own file is still in the backup.") }
+    }
+
+    # ---------------------------------------------------------------- copy
+    Section 'Copying (you can leave it alone from here)'
+    $copy = New-Object HonestBackup.Copier
+    $copy.Jobs = $scan.Jobs; $copy.DestFiles = $FilesDir; $copy.LogPath = Join-Path $Reports 'Copy log.txt'
+    $started = Get-Date
+    Watch-Worker $copy $scan.Bytes { $copy.LiveBytes } { '{0:N0}/{1:N0} files ' -f $copy.Files, $scan.Count }
+    if ($copy.WorstExit -ge 8) { Warn 'robocopy skipped some files. The next step retries them.' } else { Good 'Copy finished.' }
+
+    # ---------------------------------------------------------------- verify
+    Section 'Checking every file against the original'
+    $check = New-Object HonestBackup.Verifier
+    $check.Files = $scan.Files; $check.DestFiles = $FilesDir
+    Watch-Worker $check ($scan.Bytes * 2) { $check.BytesA + $check.BytesB } { if ($check.Repairing) { 'fixing {0:N0} ' -f $check.Recopied } else { '' } }
+    [HonestBackup.Util]::WriteSums($scan.Files, (Join-Path $Root 'SHA256SUMS.txt'))
+    foreach ($e in $scan.Files) {
+        if ($e.Error) { [void]$Problems.Add("$($e.Rel): $($e.Error)") }
+        elseif ($e.Vanished) { [void]$Notes.Add("$($e.Rel) was deleted by a program while the backup ran.") }
+    }
+    if ($check.Ok + $check.Bad + $check.Vanished -ne $scan.Count) { [void]$Problems.Add('Internal check failed: not every file was accounted for.') }
+
+    # Everything needed for the restore travels with the backup.
+    $tools = Join-Path $Root 'Restore tools'
+    [void](New-Item -ItemType Directory -Force (Join-Path $tools 'lib'))
+    foreach ($f in 'Restore-Windows.ps1', 'Start-Restore.cmd', 'restore-mint.sh', 'lib\Core.cs', 'lib\Common.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $tools $f) -Force }
+
+    # ---------------------------------------------------------------- result
+    $verdict, $color, $exit = if ($Problems.Count) { 'DO NOT WIPE', 'Red', 1 } elseif ($Notes.Count) { 'READ BEFORE WIPING', 'Yellow', 2 } else { 'SAFE TO WIPE', 'Green', 0 }
+    $report = @(
+        "RESULT: $verdict", '', "Customer: $Customer", "PC: $env:COMPUTERNAME", "Finished: $(Get-Date -Format 'yyyy-MM-dd HH:mm')  (took $([int]((Get-Date) - $started).TotalMinutes) minutes)", "Script version: $Version", ''
+        ('Files checked and identical: {0:N0} of {1:N0} ({2})' -f $check.Ok, $scan.Count, (Size $scan.Bytes))
+        ('Copied again after the first try failed: {0:N0}' -f $check.Recopied), "Apps listed: $($apps.Count)", ''
+        "PROBLEMS ($($Problems.Count))"; $(if ($Problems.Count) { $Problems | ForEach-Object { "  - $_" } } else { '  none' }); ''
+        "READ BEFORE WIPING ($($Notes.Count))"; $(if ($Notes.Count) { $Notes | ForEach-Object { "  - $_" } } else { '  none' })
+    )
+    Remove-Item -LiteralPath (Join-Path $Root 'RESULT - NOT FINISHED.txt')
+    $report | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $Root "RESULT - $verdict.txt")
+
+    Section 'Result'
+    Say ('   {0:N0} of {1:N0} files copied and checked.' -f $check.Ok, $scan.Count) White
+    foreach ($p in @($Problems) | Select-Object -First 15) { Say "   X   $p" Red }
+    foreach ($n in @($Notes) | Select-Object -First 15) { Warn $n }
+    if ($Problems.Count -gt 15 -or $Notes.Count -gt 15) { Say '   ...and more in the RESULT file.' }
+    Write-Host ''; Write-Host "   $verdict   " -ForegroundColor Black -BackgroundColor $color
+    Say "`n   $Root`n"
+}
+catch {
+    $exit = 1
+    Write-Host ''; Write-Host "   $($_.Exception.Message)" -ForegroundColor Red
+    if ($_.Exception.Message -notlike 'STOP:*') { Say $_.ScriptStackTrace }
+    Write-Host '   DO NOT WIPE   ' -ForegroundColor Black -BackgroundColor Red
+}
+finally {
+    if ($guard -or (Test-Path $StateFile)) { try { Stop-Protection; Say '   Sleep and Windows Update settings are back to how they were.' } catch { Warn "Some power or update settings were not restored: $($_.Exception.Message)" } }
+}
+if ($Unattended) { exit $exit }

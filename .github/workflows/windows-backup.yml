@@ -1,0 +1,33 @@
+name: Windows backup
+on:
+  push:
+    branches: [main]
+    paths: ['windows-backup/**', '.github/workflows/windows-backup.yml']
+  pull_request:
+    paths: ['windows-backup/**', '.github/workflows/windows-backup.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Back up, break, resume and restore a test drive
+        shell: powershell
+        run: ./windows-backup/tests/Test-Backup.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: backup, path: backup.tar, retention-days: 1, if-no-files-found: ignore }
+  mint:
+    needs: windows
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: backup }
+      - run: shellcheck windows-backup/restore-mint.sh
+      - run: |
+          mkdir b && tar -xf backup.tar -C b
+          bash windows-backup/tests/test-mint-restore.sh b/*

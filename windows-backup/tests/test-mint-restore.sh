@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Restores a backup made on Windows with restore-mint.sh into an empty home folder.
+# Usage: test-mint-restore.sh <backup folder>
+set -euo pipefail
+B="$(readlink -f "$1")"; H="$(mktemp -d)"; export HOME="$H"; unset XDG_CONFIG_HOME
+P="$H/.mozilla/firefox"; mkdir -p "$P/new.default-release"
+printf '[Install4F96D1932A9F858E]\nDefault=new.default-release\nLocked=1\n\n[Profile0]\nPath=new.default-release\n' > "$P/profiles.ini"
+rm -rf "$B"/Files/C/Windows.old    # leave one user, so nothing needs a numbered choice
+check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; FAILED=1; fi; }
+FAILED=0
+yes y | bash "$B/Restore tools/restore-mint.sh" && RC=0 || RC=$?
+check "exit code 0" '((RC == 0))'
+check "documents" '[[ "$(cat "$H/Documents/letter.txt")" == hello ]]'
+check "unicode picture" 'compgen -G "$H/Pictures/Café*.jpg" >/dev/null'
+check "3000 small files" '[[ $(find "$H/Music" -type f | wc -l) == 3000 ]]'
+check "files are not executable" '[[ ! -x "$H/Documents/letter.txt" ]]'
+check "firefox logins" 'cmp -s "$P/new.default-release/logins.json" "$B"/Files/C/Users/bob/AppData/Roaming/Mozilla/Firefox/Profiles/*/logins.json'
+check "whole checksum list, checked by Linux" '(cd "$B" && grep -v "Windows.old" SHA256SUMS.txt | sha256sum --quiet -c -)'
+rm -rf "$H/Documents"; mkdir "$H/Documents"; echo other > "$H/Documents/letter.txt"
+yes y | bash "$B/Restore tools/restore-mint.sh" >/dev/null && RC=0 || RC=$?
+check "existing file kept and reported" '((RC == 1)) && [[ "$(cat "$H/Documents/letter.txt")" == other ]] && grep -q letter.txt "$H/restore-problems.txt"'
+exit $FAILED
