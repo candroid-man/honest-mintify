@@ -24,6 +24,13 @@ public static class CloudFiles
         a[0].Id = Marshal.StringToHGlobalUni("x"); a[0].IdLen = 4; a[0].Flags = 2;
         Check(CfCreatePlaceholders(root, a, 1, 0, out n)); Check(a[0].Result);
     }
+    [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(string p, uint a, uint s, IntPtr sec, uint d, uint f, IntPtr t);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+    public static void Folder(string dir)
+    {
+        IntPtr h = CreateFileW(dir, 0xC0000000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        try { Check(CfConvertToPlaceholder(h, new byte[] { 2 }, 1, 1, IntPtr.Zero, IntPtr.Zero)); } finally { CloseHandle(h); }
+    }
     public static void KeptLocal(string file)
     {
         using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))

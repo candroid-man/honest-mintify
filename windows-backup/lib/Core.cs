@@ -89,7 +89,9 @@ namespace HonestBackup
         internal string LiveLong { get { return Util.Long(Live); } }
     }
 
-    public class Job { public Source Src; public string Rel; public bool Recurse; public List<string> Names; }
+    // Live: read the running drive instead of the snapshot. Robocopy cannot open synced OneDrive files
+    // inside a snapshot, even when they are fully on this PC.
+    public class Job { public Source Src; public string Rel; public bool Recurse, Live; public List<string> Names; }
 
     public static class Util
     {
@@ -341,15 +343,18 @@ namespace HonestBackup
             foreach (Source s in Sources)
             {
                 List<Job> jobs = new List<Job>();
-                bool clean = Walk(s, "", false, jobs);
-                if (clean) { Job j = new Job(); j.Src = s; j.Rel = ""; j.Recurse = true; Jobs.Add(j); }
+                Side side;
+                if (Walk(s, "", false, jobs, out side)) { Job j = new Job(); j.Src = s; j.Rel = ""; j.Recurse = true; j.Live = side == Side.Live; Jobs.Add(j); }
                 else Jobs.AddRange(jobs);
             }
         }
 
+        enum Side { Either, Snap, Live }
+
         // Returns true when the whole folder can be handed to one recursive robocopy.
-        bool Walk(Source s, string rel, bool onlyData, List<Job> jobs)
+        bool Walk(Source s, string rel, bool onlyData, List<Job> jobs, out Side side)
         {
+            side = Side.Either;
             string shown = s.Live + rel;
             Current = shown;
             string dir = s.LiveLong + (rel == "" ? "" : rel + "\\");
@@ -402,6 +407,8 @@ namespace HonestBackup
                         }
                         if (!seen.Add(name)) Dup(s, r);
                         names.Add(name);
+                        if ((tag & 0xFFFF0FFF) == 0x9000001A) side = Side.Live;
+                        else if (side == Side.Either) side = Side.Snap;
                         Entry en = new Entry(); en.Src = s; en.Size = size; en.Rel = s.Name + "\\" + r;
                         Files.Add(en);
                         Count++; Bytes += size;
@@ -416,7 +423,7 @@ namespace HonestBackup
             finally { Marshal.FreeHGlobal(d); }
 
             NeededBytes += ClusterSize;
-            bool ownClean = clean;
+            bool ownClean = clean, live = side == Side.Live;
             List<Job> below = new List<Job>();
             foreach (string sub in subs)
             {
@@ -427,15 +434,18 @@ namespace HonestBackup
                 bool only = !keep && (onlyData || Hit(dataOnly, r));
                 if (only && !onlyData) Skipped.Add(new Skip(s.Live + r, "installed programs: only document-type files kept", 0));
                 List<Job> mine = new List<Job>();
-                if (Walk(s, r, only, mine))
+                Side its;
+                if (Walk(s, r, only, mine, out its))
                 {
-                    Job j = new Job(); j.Src = s; j.Rel = r; j.Recurse = true; below.Add(j);
+                    Job j = new Job(); j.Src = s; j.Rel = r; j.Recurse = true; j.Live = its == Side.Live; below.Add(j);
+                    if (side == Side.Either) side = its;
+                    else if (its != Side.Either && its != side) clean = false; // snapshot and live parts are copied separately
                 }
                 else { clean = false; below.AddRange(mine); }
             }
             if (clean) return true;
-            if (ownClean) { Job j = new Job(); j.Src = s; j.Rel = rel; jobs.Add(j); }
-            else if (names.Count > 0) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Names = names; jobs.Add(j); }
+            if (ownClean) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Live = live; jobs.Add(j); }
+            else if (names.Count > 0) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Names = names; j.Live = live; jobs.Add(j); }
             jobs.AddRange(below);
             return false;
         }
@@ -496,14 +506,14 @@ namespace HonestBackup
 
         void One(Job j, string names, StreamWriter log)
         {
-            string src = j.Src.RoboRoot.TrimEnd('\\') + "\\" + j.Rel;
+            string src = (j.Live ? j.Src.Live : j.Src.RoboRoot).TrimEnd('\\') + "\\" + j.Rel;
             string dst = DestFiles.TrimEnd('\\') + "\\" + j.Src.Name + (j.Rel == "" ? "" : "\\" + j.Rel);
             // /B       backup mode, reads files the customer locked down
             // /XA:OE   online-only files stay in the cloud; EFS files are copied decrypted afterwards
             // /XJ      do not follow links (would loop or copy twice)
-            // /R:2 /W:2  the default is a million retries, 30 seconds apart
+            // /R:1 /W:1  one quick retry; the verifier tries again itself
             string args = Q(src) + " " + Q(dst) + names + (j.Recurse ? " /E" : " /LEV:1")
-                + " /B /COPY:DAT /DCOPY:T /XA:OE /XJ /R:2 /W:2 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS";
+                + " /B /COPY:DAT /DCOPY:T /XA:OE /XJ /R:1 /W:1 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS";
             log.WriteLine("> robocopy " + args);
             ProcessStartInfo si = new ProcessStartInfo(RoboExe, args);
             si.UseShellExecute = false; si.CreateNoWindow = true; si.RedirectStandardOutput = true; 

@@ -42,7 +42,7 @@ python "$PSScriptRoot\make-dbs.py" "$bob\AppData"; if ($LASTEXITCODE) { throw 'p
 # ---- OneDrive
 $od = "$bob\OneDrive"; Put "$od\local.docx" 'kept on this device'; Put "$od\sub\local2.docx" 'also local'
 $cloud = $true
-try { Add-Type -Path "$PSScriptRoot\CloudFiles.cs"; [CloudFiles]::Register($od); [CloudFiles]::KeptLocal("$od\local.docx"); [CloudFiles]::OnlineOnly($od, 'online.docx', 5000000) }
+try { Add-Type -Path "$PSScriptRoot\CloudFiles.cs"; [CloudFiles]::Register($od); [CloudFiles]::KeptLocal("$od\local.docx"); [CloudFiles]::KeptLocal("$od\sub\local2.docx"); [CloudFiles]::Folder("$od\sub"); [CloudFiles]::OnlineOnly($od, 'online.docx', 5000000) }
 catch { $cloud = $false; Write-Host "Cloud Files API not usable here: $($_.Exception.Message)" }
 Check 'real cloud placeholders could be created for this test' $cloud
 if ($cloud) { attrib "$od\*" }
@@ -87,7 +87,9 @@ if ($before -ne $after) { Write-Host $before; Write-Host '----'; Write-Host $aft
 
 # ---- robocopy alone should have done nearly all the work
 $again = [int](($res | Where-Object { $_ -like 'Copied again*' }) -replace '\D', '')
-Check "robocopy handled almost everything (second pass: $again)" ($again -le 6)
+# The two that are left to the second pass on purpose: the EFS file and the one with an old offline flag.
+Check "robocopy copied everything else, synced OneDrive files included (second pass: $again)" ($again -eq 2)
+Check 'robocopy hit no errors' (-not ($log | Where-Object { $_ -match '^< exit ([89]|1\d)' }))
 
 # ---- verifier must notice damage, repair it, and refuse when it cannot
 . "$here\lib\Common.ps1"; . "$here\lib\Protect.ps1"; Import-Core
@@ -124,6 +126,6 @@ Remove-Item $t -Recurse -Force
 Check 'clean restore checks out' ($LASTEXITCODE -eq 0 -and (Test-Path "$t\Restored OneDrive\local.docx") -and (Test-Path "$t\Pictures"))
 
 # hand the backup to the Linux job
-tar -cf "$env:GITHUB_WORKSPACE\backup.tar" -C V:\Backups (Split-Path $root -Leaf)
+7z a -mx1 -bso0 -bsp0 "$env:GITHUB_WORKSPACE\backup.7z" $root; Check 'backup packed for the Linux test' ($LASTEXITCODE -eq 0)
 if ($cloud) { [CloudFiles]::Unregister($od) }
 Write-Host "`n$fails failed"; exit [int]($fails -gt 0)

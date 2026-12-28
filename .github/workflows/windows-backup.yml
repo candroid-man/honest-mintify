@@ -18,7 +18,7 @@ jobs:
         run: ./windows-backup/tests/Test-Backup.ps1
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: backup, path: backup.tar, retention-days: 1, if-no-files-found: ignore }
+        with: { name: backup, path: backup.7z, retention-days: 1, if-no-files-found: ignore }
   mint:
     needs: windows
     if: always()
@@ -29,5 +29,5 @@ jobs:
         with: { name: backup }
       - run: shellcheck windows-backup/restore-mint.sh
       - run: |
-          mkdir b && tar -xf backup.tar -C b
+          7z x -bso0 -bsp0 -ob backup.7z
           bash windows-backup/tests/test-mint-restore.sh b/*
