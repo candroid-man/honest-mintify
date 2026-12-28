@@ -8,7 +8,7 @@ printf '[Install4F96D1932A9F858E]\nDefault=new.default-release\nLocked=1\n\n[Pro
 rm -rf "$B"/Files/C/Windows.old    # leave one user, so nothing needs a numbered choice
 check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; FAILED=1; fi; }
 FAILED=0
-yes y | bash "$B/Restore tools/restore-mint.sh" && RC=0 || RC=$?
+bash "$B/Restore tools/restore-mint.sh" < <(yes y) && RC=0 || RC=$?
 check "exit code 0" '((RC == 0))'
 check "documents" '[[ "$(cat "$H/Documents/letter.txt")" == hello ]]'
 check "unicode picture" 'compgen -G "$H/Pictures/Café*.jpg" >/dev/null'
@@ -17,6 +17,6 @@ check "files are not executable" '[[ ! -x "$H/Documents/letter.txt" ]]'
 check "firefox logins" 'cmp -s "$P/new.default-release/logins.json" "$B"/Files/C/Users/bob/AppData/Roaming/Mozilla/Firefox/Profiles/*/logins.json'
 check "whole checksum list, checked by Linux" '(cd "$B" && grep -v "Windows.old" SHA256SUMS.txt | sha256sum --quiet -c -)'
 rm -rf "$H/Documents"; mkdir "$H/Documents"; echo other > "$H/Documents/letter.txt"
-yes y | bash "$B/Restore tools/restore-mint.sh" >/dev/null && RC=0 || RC=$?
+bash "$B/Restore tools/restore-mint.sh" >/dev/null < <(yes y) && RC=0 || RC=$?
 check "existing file kept and reported" '((RC == 1)) && [[ "$(cat "$H/Documents/letter.txt")" == other ]] && grep -q letter.txt "$H/restore-problems.txt"'
 exit $FAILED
