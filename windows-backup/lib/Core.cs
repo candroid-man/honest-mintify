@@ -503,10 +503,13 @@ namespace HonestBackup
             // /XJ      do not follow links (would loop or copy twice)
             // /R:2 /W:2  the default is a million retries, 30 seconds apart
             string args = Q(src) + " " + Q(dst) + names + (j.Recurse ? " /E" : " /LEV:1")
-                + " /B /COPY:DAT /DCOPY:T /XA:OE /XJ /R:2 /W:2 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS /UNICODE";
+                + " /B /COPY:DAT /DCOPY:T /XA:OE /XJ /R:2 /W:2 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS";
             log.WriteLine("> robocopy " + args);
             ProcessStartInfo si = new ProcessStartInfo(RoboExe, args);
-            si.UseShellExecute = false; si.CreateNoWindow = true; si.RedirectStandardOutput = true; si.StandardOutputEncoding = Encoding.Unicode;
+            si.UseShellExecute = false; si.CreateNoWindow = true; si.RedirectStandardOutput = true; 
+            // Only for the log and the live line. Names the console code page lacks show as "?" there,
+            // which is harmless: checking and error reports use the names from our own scan.
+            si.StandardOutputEncoding = Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
             using (Process p = Process.Start(si))
             {
                 lock (gate) cur = p;

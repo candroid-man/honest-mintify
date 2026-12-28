@@ -54,7 +54,10 @@ $before = @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-Ite
 $code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'Test: Person/1'
 $root = (Get-ChildItem V:\Backups -Directory)[0].FullName; $f = "$root\Files\C"; $b = "$f\Users\bob"
 Write-Host '--- result file'; $res = Get-Content "$root\RESULT - *.txt"; $res | Out-Host
-Write-Host '--- first robocopy lines'; Get-Content "$root\Reports\Copy log.txt" -TotalCount 12 | Out-Host
+Write-Host '--- first robocopy lines'; Get-Content "$root\Reports\Copy log.txt" -TotalCount 6 | Out-Host
+$log = Get-Content "$root\Reports\Copy log.txt"
+Write-Host '--- robocopy errors'; $log | Where-Object { $_ -match 'ERROR|0x0000|RETRY|denied|^< exit ([89]|1\d)' } | Select-Object -First 20 | Out-Host
+Check 'log and live counter can read robocopy output' (@($log | Where-Object { $_ -match '^\d+\s+.*lots' }).Count -eq 3000)
 Check 'verdict is READ BEFORE WIPING (exit 2)' ($code -eq 2 -and (Test-Path "$root\RESULT - READ BEFORE WIPING.txt"))
 foreach ($p in 'Documents\letter.txt', 'Documents\empty.txt', 'Documents\hidden.txt', 'Documents\oldoffline.txt', 'Documents\open.pst', 'Documents\efs.txt', 'Private\diary.txt', 'OneDrive\local.docx', 'OneDrive\sub\local2.docx', 'AppData\Roaming\SomeApp\settings.ini') { Check "saved: $p" ([IO.File]::Exists("$b\$p")) }
 Check 'saved: unicode name' ([IO.File]::Exists($uni.Replace($bob, $b)))
@@ -72,7 +75,7 @@ if ($cloud) {
 Check 'link reported' (($res -join "`n") -like '*Documents\linked*')
 Check 'uncaptured passwords reported with the right count' (($res -join "`n") -like '*PASSWORDS NOT CAPTURED: bob / Chrome / Default, 2 saved*')
 $html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Chrome*.html")[0].FullName)
-Check 'Chrome bookmarks converted' ($html -like "*Caf$([char]0xE9) &amp; &lt;Shop&gt;*" -and ([regex]::Matches($html, '<A HREF')).Count -eq 2)
+Check 'Chrome bookmarks converted' ($html -match '>Caf(&#233;|\xE9) &amp; &lt;Shop&gt;<' -and ([regex]::Matches($html, '<A HREF')).Count -eq 2)
 $html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Firefox*.html")[0].FullName)
 Check 'Firefox bookmarks converted' (([regex]::Matches($html, 'fox\.example')).Count -eq 1 -and $html -like '*Bookmarks Toolbar*')
 Check 'Firefox passwords counted as captured' ((Import-Csv "$root\Reports\Browsers.csv" | Where-Object Browser -eq Firefox).'Passwords captured' -like 'yes*')

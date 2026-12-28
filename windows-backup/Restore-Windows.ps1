@@ -7,10 +7,11 @@
   are not restored automatically; they are listed so you can copy what is needed.
 #>
 [CmdletBinding()]
-param([string]$Backup = (Split-Path $PSScriptRoot), [string]$User, [string]$TargetProfile = $env:USERPROFILE, [switch]$Unattended)
+param([string]$Backup, [string]$User, [string]$TargetProfile = $env:USERPROFILE, [switch]$Unattended)
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Common.ps1"
+if (-not $Backup) { $Backup = Split-Path $PSScriptRoot }   # not a param default: PowerShell 5.1 leaves $PSScriptRoot empty there
 
 function Get-TargetFolder([string]$Name) {
     # Windows may have moved Documents, Desktop or Pictures (for example into OneDrive).
