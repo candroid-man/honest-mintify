@@ -20,7 +20,7 @@ jobs:
         run: ./windows-backup/tests/simulation/Customer-PC.ps1
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: sim, path: sim.7z, retention-days: 1, compression-level: 0, if-no-files-found: ignore }
+        with: { name: sim, path: sim.tar.gz, retention-days: 1, compression-level: 0, if-no-files-found: ignore }
   new-windows:
     needs: customer-pc
     if: always()
@@ -33,10 +33,7 @@ jobs:
       - name: Restore on a different Windows
         shell: powershell
         run: |
-          $7z = 'C:\Program Files\7-Zip\7z.exe'   # not on the PATH, and not on every machine image
-          if (-not (Test-Path $7z)) { choco install 7zip -y --no-progress | Out-Host }
-          if (-not (Test-Path $7z)) { throw '7-Zip is not on this test machine' }
-          & $7z x -bso0 -bsp0 -oC:\usb sim.7z; if ($LASTEXITCODE) { throw 'could not unpack' }; Remove-Item sim.7z
+          python windows-backup/tests/simulation/ship.py unpack sim.tar.gz C:\usb; if ($LASTEXITCODE) { throw 'could not unpack' }; Remove-Item sim.tar.gz
           ./windows-backup/tests/simulation/New-Windows.ps1 C:\usb
   new-mint:
     needs: customer-pc
@@ -60,7 +57,7 @@ jobs:
           sudo unsquashfs -q -n -d root filesystem.squashfs; rm filesystem.squashfs; df -h /mnt /
       - name: Restore on Linux Mint
         run: |
-          mkdir usb && 7z x -bso0 -bsp0 -ousb sim.7z && rm sim.7z
+          python3 windows-backup/tests/simulation/ship.py unpack sim.tar.gz usb && rm sim.tar.gz
           sudo -E env "PATH=$PATH" bash windows-backup/tests/simulation/new-mint.sh usb /mnt/mint/root
       - if: failure()
         run: tail -40 /tmp/nspawn.log || true

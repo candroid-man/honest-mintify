@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'; $here = $PSScriptRoot; $fails = 0
 function Check([string]$What, [bool]$Ok) { if ($Ok) { Write-Host "PASS  $What" -ForegroundColor Green } else { Write-Host "FAIL  $What" -ForegroundColor Red; $script:fails++ } }
 function Py { $ErrorActionPreference = 'Continue'; python @args 2>&1 | ForEach-Object { "$_" } | Out-Host; $LASTEXITCODE }
 pip install --quiet selenium 2>&1 | Out-Null
+Check 'the USB itself arrived whole' ((Py "$here\files.py" check "$Backup\Files\C\Users\margaret" "$Backup\margaret.json") -eq 0)
 # "Open Firefox once, then close it"
 $ff = 'C:\Program Files\Mozilla Firefox\firefox.exe'; Start-Process $ff "--headless --screenshot $env:TEMP\x.png about:blank" -Wait; Start-Sleep 3
 $desk = [Environment]::GetFolderPath('Desktop'); $old = "$desk\OLD FILES"; Write-Host "Desktop: $desk"

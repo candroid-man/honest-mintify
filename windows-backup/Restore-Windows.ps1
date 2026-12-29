@@ -58,7 +58,7 @@ try {
     [void](New-Item -ItemType Directory -Force $old)
     Remove-Item -LiteralPath (Join-Path $old 'Restore problems.txt') -ErrorAction SilentlyContinue
     Set-Content -LiteralPath $marker 'The restore was cut off. Run Start-Restore.cmd again.'
-    robocopy $from.FullName $old /E /COPY:DAT /DCOPY:T $keep /XJ /XD (Join-Path $from.FullName 'AppData') /XF desktop.ini 'ntuser.*' /R:2 /W:2 /MT:8 /NJH /NJS /NDL /NP
+    robocopy $from.FullName $old /E /COPY:DAT /DCOPY:T $keep /XJ /XD (Join-Path $from.FullName 'AppData') /XF desktop.ini 'ntuser.*' /XX /R:2 /W:2 /MT:8 /NJH /NJS /NDL /NP
     if ($LASTEXITCODE -ge 8) { Warn 'Some files did not copy. The check below will name them.' }
     Remove-Item -LiteralPath $marker
     if ($shortcut) {
