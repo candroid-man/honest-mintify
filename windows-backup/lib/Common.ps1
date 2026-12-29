@@ -35,16 +35,18 @@ function Size([double]$b) {
 function Watch-Worker($Worker, [double]$Total, [scriptblock]$Done, [scriptblock]$Extra) {
     $Worker.Start()
     $sw = [Diagnostics.Stopwatch]::StartNew(); $marks = New-Object Collections.Queue; $lastPrint = -10.0
+    $top = 0.0
     $live = -not [Console]::IsOutputRedirected
     try {
         while ($true) {
             $running = $Worker.Running
-            $now = $sw.Elapsed.TotalSeconds; $d = [double](& $Done)
+            $now = $sw.Elapsed.TotalSeconds; $d = [math]::Max($top, [double](& $Done)); $top = $d
             $marks.Enqueue(@($now, $d)); while ($marks.Count -gt 40) { [void]$marks.Dequeue() }
             $old = $marks.Peek(); $rate = if ($now - $old[0] -gt 0.5) { [math]::Max(0, ($d - $old[1]) / ($now - $old[0])) } else { 0 }
             $line = ''
             if ($Total -gt 0) {
-                $p = [math]::Min(1, $d / $Total); $fill = [int][math]::Floor($p * 24)
+                $p = [math]::Min(1.0, $d / $Total);   # 1.0, not 1: a whole number makes PowerShell round this to 0 or 1
+                $fill = [int][math]::Floor($p * 24)
                 $eta = if ($rate -gt 0) { [TimeSpan]::FromSeconds([math]::Min(359999, ($Total - [math]::Min($d, $Total)) / $rate)) } else { $null }
                 $left = if ($eta) { '{0:00}:{1:mm\:ss} left' -f [math]::Floor($eta.TotalHours), $eta } else { '--:--:-- left' }
                 $line = '[{0}{1}] {2,5:0.0}%  {3} of {4}  {5}/s  {6}  ' -f ('#' * $fill), ('-' * (24 - $fill)), ($p * 100), (Size ([math]::Min($d, $Total))), (Size $Total), (Size $rate), $left

@@ -31,14 +31,14 @@ def chromium(kind, folder):
         for page in ([scheme + "://password-manager/passwords"] if kind == "chrome" else ["edge://wallet/passwords", "edge://settings/autofill/passwords", "edge://settings/passwords"]):
             d.get(page)
             if d.execute_script("return !!(window.chrome&&chrome.passwordsPrivate&&chrome.passwordsPrivate.addPassword)"): break
-        print("passwords:", d.execute_async_script(run % "for (const [u,n,p] of arguments[0]) await chrome.passwordsPrivate.addPassword({url:u,username:n,password:p,note:'',useAccountStore:false}); return 'ok'", LOGINS))
+        print("passwords:", d.execute_async_script(run % "await chrome.passwordsPrivate.getSavedPasswordList(); for (const [u,n,p] of arguments[0]) await chrome.passwordsPrivate.addPassword({url:u,username:n,password:p,note:'',useAccountStore:false}); return 'ok'", LOGINS))
     finally:
         d.quit()
 
 
 def firefox(folder, script, *args):
     o = webdriver.FirefoxOptions()
-    for a in ("-headless", "-remote-allow-system-access", "-profile", folder): o.add_argument(a)
+    for a in ("-headless", "-profile", folder): o.add_argument(a)
     exe = os.environ.get("GECKO") or os.path.join(os.environ["GECKOWEBDRIVER"], "geckodriver.exe" if os.name == "nt" else "geckodriver")
     if os.environ.get("FIREFOX_BIN"): o.binary_location = os.environ["FIREFOX_BIN"]
     d = webdriver.Firefox(options=o, service=webdriver.FirefoxService(exe, service_args=["--allow-system-access"]))

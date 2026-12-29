@@ -70,13 +70,14 @@ try {
         }
     }
 
-    if (-not $Customer) { $Customer = if ($Unattended) { 'Customer' } else { Read-Host '   ? Customer name or ticket number' } }
-    $Customer = SafeName $Customer; if (-not $Customer) { $Customer = 'Customer' }
-
     $resume = $null
     foreach ($o in @(Get-ChildItem -LiteralPath $Destination -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) })) {
         if (Ask "Continue the unfinished backup '$($o.Name)'?" $true) { $resume = $o.FullName; break }
     }
+    if (-not $resume) {
+        if (-not $Customer) { $Customer = if ($Unattended) { 'Customer' } else { Read-Host '   ? Customer name or ticket number' } }
+        $Customer = SafeName $Customer; if (-not $Customer) { $Customer = 'Customer' }
+    } else { $Customer = (Split-Path $resume -Leaf) -replace "_$([regex]::Escape($env:COMPUTERNAME))_.*$" }
     $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}' -f $Customer, $env:COMPUTERNAME, (Get-Date)) }
     $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'
 
@@ -142,7 +143,8 @@ try {
     $free = (New-Object IO.DriveInfo $target.Letter).AvailableFreeSpace
     # Whole clusters per file (this matters a lot on big exFAT drives), plus 2% and 1 GB to spare.
     $need = [long]($scan.NeededBytes * 1.02) + 1GB
-    if ($resume) { $need -= [HonestBackup.Util]::AlreadyCopied($scan.Files, $FilesDir, $scan.ClusterSize) }
+    $had = 0
+    if ($resume) { $had = [HonestBackup.Util]::AlreadyCopied($scan.Files, $FilesDir, 1); $need -= [HonestBackup.Util]::AlreadyCopied($scan.Files, $FilesDir, $scan.ClusterSize) }
     Say "   Needs $(Size $need), $($target.Letter) has $(Size $free) free."
     if ($need -gt $free) {
         Say '   Biggest folders:'
@@ -191,7 +193,7 @@ try {
     $copy = New-Object HonestBackup.Copier
     $copy.Jobs = $scan.Jobs; $copy.DestFiles = $FilesDir; $copy.LogPath = Join-Path $Reports 'Copy log.txt'
     $started = Get-Date
-    Watch-Worker $copy $scan.Bytes { $copy.LiveBytes } { '{0:N0}/{1:N0} files ' -f $copy.Files, $scan.Count }
+    Watch-Worker $copy $scan.Bytes { $had + $copy.LiveBytes } { '{0:N0}/{1:N0} files ' -f $copy.Files, $scan.Count }
     if ($copy.WorstExit -ge 8) { Warn 'robocopy skipped some files. The next step retries them.' } else { Good 'Copy finished.' }
 
     # ---------------------------------------------------------------- verify

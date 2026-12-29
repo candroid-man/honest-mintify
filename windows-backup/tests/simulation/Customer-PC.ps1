@@ -45,8 +45,8 @@ foreach ($x in @(Get-ChildItem C:\hostedtoolcache\windows -Directory -ErrorActio
 }
 
 Write-Host '=== the USB'
-function Disk([string[]]$Lines) { "select vdisk file=`"$work\usb.vhdx`"", $Lines | ForEach-Object { $_ } | Set-Content "$work\dp.txt" -Encoding Ascii; diskpart /s "$work\dp.txt" | Out-Null }
-"create vdisk file=`"$work\usb.vhdx`" maximum=60000 type=expandable" | Set-Content "$work\dp.txt" -Encoding Ascii; diskpart /s "$work\dp.txt" | Out-Null
+function Disk([string[]]$Lines) { "select vdisk file=`"D:\usb.vhdx`"", $Lines | ForEach-Object { $_ } | Set-Content "$work\dp.txt" -Encoding Ascii; diskpart /s "$work\dp.txt" | Out-Null }
+"create vdisk file=`"D:\usb.vhdx`" maximum=60000 type=expandable" | Set-Content "$work\dp.txt" -Encoding Ascii; diskpart /s "$work\dp.txt" | Out-Null
 Disk 'attach vdisk', 'create partition primary', 'format fs=exfat unit=32K quick label=SHOPUSB', 'assign letter=U'
 Copy-Item $kit U:\windows-backup -Recurse
 Write-Host ("U: {0:N1} GB, C: {1:N1} GB free" -f ((Get-Volume U).SizeRemaining / 1GB), ((Get-Volume C).SizeRemaining / 1GB))
@@ -54,7 +54,7 @@ Write-Host ("U: {0:N1} GB, C: {1:N1} GB free" -f ((Get-Volume U).SizeRemaining /
 # Answers typed at the prompts, in order. The rest of the lines are just Enter.
 # First drive in the list is the USB the script runs from; D: is this test machine's own scratch disk.
 $first = @('1', 'n', 'Smith/Margaret #42: "laptop"') + @('') * 20
-$again = @('1', 'n', 'Smith', 'y') + @('') * 20
+$again = @('1', 'n', 'y') + @('') * 20
 $ux = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
 function State { @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-ItemProperty $ux -ErrorAction SilentlyContinue | Out-String), @(Get-CimInstance Win32_ShadowCopy).Count, (Test-Path "$env:ProgramData\HonestBackup")) -join '|' }
 function Start-Run([string[]]$Answers, [string]$Out) {
@@ -106,6 +106,7 @@ $res = Get-ChildItem "$folder\RESULT*"; Write-Host '--- result'; $r = Get-Conten
 Check 'verdict is READ BEFORE WIPING' (@($res).Count -eq 1 -and $res.Name -eq 'RESULT - READ BEFORE WIPING.txt')
 Check 'settings are back at the end' ((State) -eq $clean)
 
+Write-Host ('robocopy was started {0} times in all' -f @(Select-String -Path "$folder\Reports\Copy log.txt" -Pattern '^> robocopy').Count)
 Write-Host '=== is it all there?'
 $f = "$folder\Files\C\Users"; $all = $r -join "`n"
 Check "every one of Margaret's files is in the backup, checked separately" ((Py "$here\files.py" check "$f\margaret" "$work\margaret.json") -eq 0)
