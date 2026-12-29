@@ -534,6 +534,7 @@ namespace HonestBackup
                         }
                         One(j, sb.ToString(), log);
                     }
+                    if (Stopping) return;   // jobs after a cancel were skipped, not done
                     JobsDone++;
                 }
             }
