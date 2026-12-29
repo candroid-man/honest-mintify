@@ -110,6 +110,30 @@ Check 'damaged and missing copies are detected and repaired' ($v.Recopied -eq 2 
 Check 'unreadable original is reported as a problem' ($v.Bad -eq 1 -and $v.Files[2].Error)
 Check 'deleted original is reported' ($v.Vanished -eq 1)
 
+# ---- Wi-Fi. Test machines have no Wi-Fi, so netsh is replaced by a stand-in that exports and records profiles.
+. "$here\lib\Wifi.ps1"
+function New-WifiXml([string]$Name, [string]$Auth, [string]$Extra, [string]$Mode = 'auto') {
+    $hex = -join ([Text.Encoding]::UTF8.GetBytes($Name) | ForEach-Object { $_.ToString('X2') })
+    "<?xml version=`"1.0`"?><WLANProfile xmlns=`"http://www.microsoft.com/networking/WLAN/profile/v1`"><name>$([Security.SecurityElement]::Escape($Name))</name><SSIDConfig><SSID><hex>$hex</hex><name>$([Security.SecurityElement]::Escape($Name))</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>$Mode</connectionMode><MSM><security><authEncryption><authentication>$Auth</authentication><encryption>$(if ($Auth -eq 'open') { 'none' } else { 'AES' })</encryption><useOneX>$(if ($Auth -eq 'WPA2') { 'true' } else { 'false' })</useOneX></authEncryption>$Extra</security></MSM></WLANProfile>"
+}
+$key = '<sharedKey><keyType>passPhrase</keyType><protected>{0}</protected><keyMaterial>pass &amp; word 1</keyMaterial></sharedKey>'
+$script:nets = [ordered]@{ 'Wi-Fi-Home & Garden' = (New-WifiXml 'Home & Garden' 'WPA2PSK' ($key -f 'false')); 'Wi-Fi-Cafe' = (New-WifiXml 'Cafe' 'open' '' 'manual')
+    'Wi-Fi-Office' = (New-WifiXml 'Office' 'WPA2' ''); 'Wi-Fi-Locked' = (New-WifiXml 'Locked' 'WPA2PSK' ($key -f 'true')); 'Wi-Fi 2-Home & Garden' = (New-WifiXml 'Home & Garden' 'WPA2PSK' ($key -f 'false')) }
+$script:added = @()
+function netsh {
+    if ($args[1] -eq 'export') { $d = $args[3] -replace '^folder='; foreach ($k in $nets.Keys) { [IO.File]::WriteAllText("$d\$k.xml", $nets[$k]) }; $global:LASTEXITCODE = 0 }
+    elseif ($args[4] -eq 'user=all' -and $args[3] -like '*Cafe*') { $global:LASTEXITCODE = 1 }
+    else { $script:added += ($args[3..4] -join ' '); $global:LASTEXITCODE = 0 }
+}
+Put "$work\store\{x}\1.xml" (New-WifiXml 'Forgotten' 'WPA2PSK' ($key -f 'true'))
+$w = Export-Wifi "$root\Wi-Fi" "$work\store"
+Check 'Wi-Fi: only networks that can reconnect are kept' (($w.Saved -join ',') -eq 'Home & Garden,Cafe' -and @(Get-ChildItem "$root\Wi-Fi").Count -eq 2)
+Check 'Wi-Fi: every other network is named' ($w.Missed.Count -eq 3 -and ($w.Missed -join '|') -like '*Office: work*Locked: *Forgotten: the export failed*')
+$w = Import-Wifi "$root\Wi-Fi"
+Check 'Wi-Fi: restore adds them, for one user when all users is refused' ($w.Added.Count -eq 2 -and -not $w.Failed -and $added.Count -eq 2 -and ($added -join '|') -like '*Cafe.xml user=current*' -and ($added -join '|') -like '*Garden.xml user=all*')
+Remove-Item function:netsh
+Copy-Item "$root\Wi-Fi" "$work\wifi-keep" -Recurse
+
 # ---- crash cleanup: protection left on by a killed run is undone by the next one
 [void](Start-Protection); [HonestBackup.KeepAwake]::Stop()
 Check 'protection switches plan and pauses updates' ((powercfg /getactivescheme) -like '*Honest Backup*' -and (Get-ItemProperty $ux).PauseUpdatesExpiryTime)
@@ -132,7 +156,8 @@ Remove-Item $t -Recurse -Force
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t | Out-Host
 Check 'clean restore checks out' ($LASTEXITCODE -eq 0 -and (Test-Path "$t\Restored OneDrive\local.docx") -and (Test-Path "$t\Pictures"))
 
-# hand the backup to the Linux job
+# hand the backup to the Linux job, with the Wi-Fi files the later runs replaced
+[void](New-Item -ItemType Directory -Force "$root\Wi-Fi"); Copy-Item "$work\wifi-keep\*" "$root\Wi-Fi" -Force
 7z a -mx1 -bso0 -bsp0 "$env:GITHUB_WORKSPACE\backup.7z" $root; Check 'backup packed for the Linux test' ($LASTEXITCODE -eq 0)
 if ($cloud) { [CloudFiles]::Unregister($od) }
 Write-Host "`n$fails failed"; exit [int]($fails -gt 0)

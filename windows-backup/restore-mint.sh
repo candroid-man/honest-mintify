@@ -107,6 +107,40 @@ for f in "$BACKUP"/Browsers/*bookmarks.html; do echo "Bookmarks: $f"; done
 echo "Firefox: Bookmarks > Manage bookmarks > Import and Backup > Import from HTML."
 echo "Chrome or Brave: Bookmark manager > Import. Their passwords are not in the backup."
 
+wifi=("$BACKUP"/Wi-Fi/*.xml)
+if ((${#wifi[@]})); then
+  section "Wi-Fi networks"
+  WFAIL=0
+  # Prints one network per four lines: name, hidden yes/no, autoconnect yes/no, security. Then the password.
+  read_wifi() {
+    python3 -I - "$1" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+def get(tag):
+    for e in root.iter():
+        if e.tag.rsplit('}', 1)[-1] == tag: return e.text or ''
+    return ''
+ssid = bytes.fromhex(get('hex')).decode('utf-8', 'replace') if get('hex') else [e for e in root.iter() if e.tag.endswith('}SSID')][0].find('./{*}name').text
+auth = get('authentication')
+kind = {'open': 'open', 'OWE': 'owe', 'WPAPSK': 'wpa-psk', 'WPA2PSK': 'wpa-psk', 'WPA3SAE': 'wpa-psk' if get('transitionMode') == 'true' else 'sae'}.get(auth, '')
+if auth == 'open' and get('encryption') != 'none': kind = ''   # WEP
+print(ssid, 'yes' if get('nonBroadcast') == 'true' else 'no', 'no' if get('connectionMode') == 'manual' else 'yes', kind, get('keyMaterial'), sep='\n')
+PY
+  }
+  nm() { nmcli "$@" >/dev/null 2>&1 || sudo nmcli "$@" >/dev/null; }
+  for f in "${wifi[@]}"; do
+    mapfile -t n < <(read_wifi "$f")
+    ssid="${n[0]:-}"; kind="${n[3]:-}"
+    [[ -n "$ssid" && -n "$kind" ]] || { warn "Skipped ${f##*/}: not supported on Mint."; WFAIL=1; continue; }
+    if nmcli -g NAME connection show 2>/dev/null | grep -qxF -- "$ssid"; then echo "$ssid is already set up."; continue; fi
+    args=(connection add type wifi ifname '*' con-name "$ssid" ssid "$ssid" 802-11-wireless.hidden "${n[1]}" connection.autoconnect "${n[2]}")
+    [[ "$kind" == open ]] || args+=(wifi-sec.key-mgmt "$kind")
+    [[ "$kind" == wpa-psk || "$kind" == sae ]] && args+=(wifi-sec.psk "${n[4]:-}")
+    if nm "${args[@]}"; then good "$ssid added. This PC joins it by itself when in range."; else warn "Could not add $ssid."; WFAIL=1; fi
+  done
+  if ((WFAIL == 0)) && ask "Delete the plain-text Wi-Fi passwords from the backup now?"; then rm -rf -- "$BACKUP/Wi-Fi"; good "Deleted."; fi
+fi
+
 section "Not restored automatically"
 echo "App settings (AppData) stay in the backup, along with:"
 for d in "${FROM%/Users/*}"/* "$BACKUP"/Files/*; do

@@ -16,6 +16,12 @@ check "3000 small files" '[[ $(find "$H/Music" -type f | wc -l) == 3000 ]]'
 check "files are not executable" '[[ ! -x "$H/Documents/letter.txt" ]]'
 check "firefox logins" 'cmp -s "$P/new.default-release/logins.json" "$B"/Files/C/Users/bob/AppData/Roaming/Mozilla/Firefox/Profiles/*/logins.json'
 check "whole checksum list, checked by Linux" '(cd "$B" && grep -v "Windows.old" SHA256SUMS.txt | sha256sum --quiet -c -)'
+nmc() { sudo nmcli -s -g "$1" connection show "$2" 2>/dev/null; }
+check "wifi password carried over" '[[ "$(nmc 802-11-wireless-security.psk "Home & Garden")" == "pass & word 1" ]]'
+check "wifi joins by itself" '[[ "$(nmc connection.autoconnect "Home & Garden")" == yes ]]'
+check "wifi is saved for good" 'sudo grep -rqs "Home & Garden" /etc/NetworkManager/system-connections /etc/netplan'
+check "wifi set to manual stays manual" '[[ "$(nmc connection.autoconnect Cafe)" == no ]]'
+check "wifi passwords deleted when asked" '[[ ! -e "$B/Wi-Fi" ]]'
 rm -rf "$H/Documents"; mkdir "$H/Documents"; echo other > "$H/Documents/letter.txt"
 bash "$B/Restore tools/restore-mint.sh" >/dev/null < <(yes y) && RC=0 || RC=$?
 check "existing file kept and reported" '((RC == 1)) && [[ "$(cat "$H/Documents/letter.txt")" == other ]] && grep -q letter.txt "$H/restore-problems.txt"'

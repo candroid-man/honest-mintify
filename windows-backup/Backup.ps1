@@ -15,7 +15,7 @@
 param([string]$Destination, [string]$Customer, [switch]$SkipGames, [switch]$Unattended, [string]$SourceRoot)
 
 $ErrorActionPreference = 'Stop'
-foreach ($f in 'Common', 'Rules', 'Protect', 'Browsers', 'Apps') { . "$PSScriptRoot\lib\$f.ps1" }
+foreach ($f in 'Common', 'Rules', 'Protect', 'Browsers', 'Apps', 'Wifi') { . "$PSScriptRoot\lib\$f.ps1" }
 
 $Version = '1.0'
 $Problems = New-Object Collections.ArrayList    # any of these means: do not wipe
@@ -179,6 +179,13 @@ try {
         if ($b.Bookmarks -lt 0) { [void]$Notes.Add("Bookmarks not converted: $($b.User) / $($b.Browser) / $($b.Profile). The browser's own file is still in the backup.") }
     }
 
+    Section 'Wi-Fi networks'
+    try {
+        $wifi = Export-Wifi (Join-Path $Root 'Wi-Fi')
+        if ($wifi.Saved) { Good "$($wifi.Saved.Count) saved. They reconnect on their own after the restore." } elseif (-not $wifi.Missed) { Say '   None on this PC.' }
+        foreach ($m in $wifi.Missed) { [void]$Notes.Add("WI-FI NOT SAVED: $m") }
+    } catch { Warn $_.Exception.Message; [void]$Notes.Add("Wi-Fi networks were not saved: $($_.Exception.Message)") }
+
     # ---------------------------------------------------------------- copy
     Section 'Copying (you can leave it alone from here)'
     $copy = New-Object HonestBackup.Copier
@@ -202,7 +209,7 @@ try {
     # Everything needed for the restore travels with the backup.
     $tools = Join-Path $Root 'Restore tools'
     [void](New-Item -ItemType Directory -Force (Join-Path $tools 'lib'))
-    foreach ($f in 'Restore-Windows.ps1', 'Start-Restore.cmd', 'restore-mint.sh', 'lib\Core.cs', 'lib\Common.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $tools $f) -Force }
+    foreach ($f in 'Restore-Windows.ps1', 'Start-Restore.cmd', 'restore-mint.sh', 'lib\Core.cs', 'lib\Common.ps1', 'lib\Wifi.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $tools $f) -Force }
 
     # ---------------------------------------------------------------- result
     $verdict, $color, $exit = if ($Problems.Count) { 'DO NOT WIPE', 'Red', 1 } elseif ($Notes.Count) { 'READ BEFORE WIPING', 'Yellow', 2 } else { 'SAFE TO WIPE', 'Green', 0 }

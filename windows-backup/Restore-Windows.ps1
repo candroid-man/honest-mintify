@@ -11,6 +11,7 @@ param([string]$Backup, [string]$User, [string]$TargetProfile = $env:USERPROFILE,
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Common.ps1"
+. "$PSScriptRoot\lib\Wifi.ps1"
 if (-not $Backup) { $Backup = Split-Path $PSScriptRoot }   # not a param default: PowerShell 5.1 leaves $PSScriptRoot empty there
 
 function Get-TargetFolder([string]$Name) {
@@ -90,6 +91,15 @@ try {
     $bk = Join-Path $Backup 'Browsers'
     foreach ($f in Get-ChildItem -LiteralPath $bk -Filter '*bookmarks.html' -ErrorAction SilentlyContinue) { Say "   Bookmarks: $($f.FullName)" }
     Say '   Chrome, Edge, Brave: Bookmarks menu > Import. Their passwords are not in the backup.'
+
+    $wdir = Join-Path $Backup 'Wi-Fi'
+    if (Test-Path -LiteralPath $wdir) {
+        Section 'Wi-Fi networks'
+        $w = Import-Wifi $wdir
+        if ($w.Added) { Good "$($w.Added.Count) added. This PC joins them by itself when in range." }
+        if ($w.Failed) { Warn "Not added: $($w.Failed -join ', '). Install the Wi-Fi driver, then run this restore again." }
+        elseif (Ask 'Delete the plain-text Wi-Fi passwords from the backup now?' $false) { Remove-Item -LiteralPath $wdir -Recurse -Force; Good 'Deleted.' }
+    }
 
     Section 'Not restored automatically'
     Say '   App settings (AppData) stay in the backup. Also look at:'

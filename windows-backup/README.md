@@ -41,6 +41,12 @@ Firefox passwords are saved with the profile and come back with the restore.
 
 Chrome, Edge and similar browsers lock saved passwords to the Windows install, so the script cannot back them up and does not try. It counts them and names those browsers in the result as `PASSWORDS NOT SAVED`. Unless the customer syncs them to an account or exports them from the browser, they are gone after the wipe.
 
+## Wi-Fi
+Saved home networks go back on during the restore, on Windows and on Mint, so the PC joins the customer's Wi-Fi by itself. A network the customer had set not to join automatically stays that way. Work or school networks with a personal sign-in cannot be carried over, and the result names them.
+
+* On a fresh Windows, install the Wi-Fi driver before running the restore. If it was missing, just run the restore again.
+* The `Wi-Fi` folder on the backup holds these passwords in **plain text**. Both restore scripts offer to delete it. Files deleted from a USB can sometimes be recovered, so format a shop USB between customers.
+
 ## What it cannot do
 * It cannot stop someone holding down the power button, or Windows restarting for an update that had already begun.
 * Drives locked with BitLocker have to be unlocked first.
