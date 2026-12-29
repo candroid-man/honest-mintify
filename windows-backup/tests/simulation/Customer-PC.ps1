@@ -115,9 +115,9 @@ $pst.Close(); Check 'open Outlook file is whole' ((Get-FileHash "$f\margaret\Doc
 Check 'OneDrive: local file saved, 25 cloud files listed, none downloaded' ((Test-Path "$f\margaret\OneDrive\kept here.docx") -and -not (Test-Path "$f\margaret\OneDrive\cloud photo 1.jpg") -and @(Import-Csv "$folder\Reports\Cloud-only files.csv" | Where-Object Path -like '*cloud photo*').Count -eq 25 -and ((Get-Item "$m\OneDrive\cloud photo 1.jpg").Attributes -band [IO.FileAttributes]::Offline))
 Import-Csv "$folder\Reports\Browsers.csv" | Format-Table -AutoSize | Out-String -Width 200 | Out-Host
 $rows = Import-Csv "$folder\Reports\Browsers.csv" | Where-Object User -eq margaret
-Check 'Chrome: 3 bookmarks saved, 3 passwords named as not saved' ($rows | Where-Object { $_.Browser -eq 'Chrome' -and $_.Bookmarks -eq 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -eq 'NO' })
-Check 'Edge: 3 bookmarks saved, 3 passwords named as not saved' ($rows | Where-Object { $_.Browser -eq 'Edge' -and $_.Bookmarks -eq 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -eq 'NO' })
-Check 'Firefox: bookmarks and 3 passwords saved' ($rows | Where-Object { $_.Browser -eq 'Firefox' -and [int]$_.Bookmarks -ge 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -like 'yes*' })
+Check 'Chrome: 3 bookmarks saved, 3 passwords named as not saved' ([bool]($rows | Where-Object { $_.Browser -eq 'Chrome' -and $_.Bookmarks -eq 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -eq 'NO' }))
+Check 'Edge: 3 bookmarks saved, 3 passwords named as not saved' ([bool]($rows | Where-Object { $_.Browser -eq 'Edge' -and $_.Bookmarks -eq 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -eq 'NO' }))
+Check 'Firefox: bookmarks and 3 passwords saved' ([bool]($rows | Where-Object { $_.Browser -eq 'Firefox' -and [int]$_.Bookmarks -ge 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -like 'yes*' }))
 foreach ($h in Get-ChildItem "$folder\Browsers\margaret - [CE]*.html") { Check "a browser can import '$($h.Name)'" ((Py "$here\browsers.py" check-import "$work\import-$([guid]::NewGuid())" $h.FullName) -eq 0) }
 
 Write-Host '=== pack for the other machines'

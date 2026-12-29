@@ -31,9 +31,19 @@ def chromium(kind, folder):
         for page in ([scheme + "://password-manager/passwords"] if kind == "chrome" else ["edge://wallet/passwords", "edge://settings/autofill/passwords", "edge://settings/passwords"]):
             d.get(page)
             if d.execute_script("return !!(window.chrome&&chrome.passwordsPrivate&&chrome.passwordsPrivate.addPassword)"): break
-        print("passwords:", d.execute_async_script(run % "await chrome.passwordsPrivate.getSavedPasswordList(); for (const [u,n,p] of arguments[0]) await chrome.passwordsPrivate.addPassword({url:u,username:n,password:p,note:'',useAccountStore:false}); return 'ok'", LOGINS))
+        got = d.execute_async_script(run % "await chrome.passwordsPrivate.getSavedPasswordList(); for (const [u,n,p] of arguments[0]) await chrome.passwordsPrivate.addPassword({url:u,username:n,password:p,note:'',useAccountStore:false}); return 'ok'", LOGINS)
+        print("passwords:", got)
     finally:
         d.quit()
+    if got != "ok":   # Edge does not offer this to scripts, so add rows to the database Edge itself just made
+        import sqlite3
+        db = sqlite3.connect(os.path.join(folder, "Default", "Login Data"))
+        cols = [(c[1], c[2]) for c in db.execute("PRAGMA table_info(logins)") if c[1] != "id"]
+        for u, n, _ in LOGINS:
+            row = {"origin_url": u, "signon_realm": u + "/", "username_value": n, "password_value": b"not a real one"}
+            db.execute("INSERT INTO logins (%s) VALUES (%s)" % (",".join(c for c, _ in cols), ",".join("?" * len(cols))),
+                       [row.get(c, 0 if "INT" in t.upper() else b"" if "BLOB" in t.upper() else "") for c, t in cols])
+        db.commit(); db.close(); print("added", len(LOGINS), "rows by hand")
 
 
 def firefox(folder, script, *args):

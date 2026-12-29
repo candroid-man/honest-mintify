@@ -123,7 +123,8 @@ try {
         Warn ('{0:N0} files ({1}) exist only in OneDrive or another cloud and are not on this PC. They are left alone and listed in the report.' -f $scan.CloudOnly.Count, (Size $cloudBytes))
         [void]$Notes.Add(('{0:N0} files ({1}) are online-only and are NOT in this backup. Make sure the customer can sign in to that cloud account. See Reports\Cloud-only files.csv.' -f $scan.CloudOnly.Count, (Size $cloudBytes)))
     }
-    foreach ($l in $scan.Links) { [void]$Notes.Add("$($l.Path) is a link to another location. Check that the real folder was backed up.") }
+    if ($scan.Links.Count -le 3) { foreach ($l in $scan.Links) { [void]$Notes.Add("$($l.Path) is a link to another location. Check that the real folder was backed up.") } }
+    else { [void]$Notes.Add("$($scan.Links.Count) links to other locations were not followed. Check that the real folders were backed up. See Reports\Links.csv.") }
     if (-not $scan.Count) { Die 'No files were found to back up.' }
 
     # Documents, Desktop and so on can be pointed at a network share or a drive we are not copying.
@@ -159,6 +160,7 @@ try {
     Get-ChildItem -LiteralPath $Root -Filter 'RESULT - *.txt' | Remove-Item
     "This backup did not finish. DO NOT WIPE THE PC.`r`nRun Start-Backup.cmd again with this drive to continue it." | Set-Content -LiteralPath (Join-Path $Root 'RESULT - NOT FINISHED.txt')
     $scan.CloudOnly | Select-Object Path, Size | Export-Csv (Join-Path $Reports 'Cloud-only files.csv') -NoTypeInformation -Encoding UTF8
+    $scan.Links     | Select-Object Path | Export-Csv (Join-Path $Reports 'Links.csv') -NoTypeInformation -Encoding UTF8
     $scan.Skipped   | Select-Object Path, Reason | Export-Csv (Join-Path $Reports 'Left out on purpose.csv') -NoTypeInformation -Encoding UTF8
 
     Section 'Installed apps'
