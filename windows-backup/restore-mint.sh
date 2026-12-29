@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts a backup made by Backup.ps1 into your home folder on Linux Mint, and checks every file.
+# Puts a backup made by Backup.ps1 into an OLD FILES folder on the Linux Mint desktop, and checks every file.
 # Run as the customer, NOT with sudo:   bash restore-mint.sh
 # Existing files are never overwritten.
 set -euo pipefail
@@ -30,36 +30,27 @@ section "Whose files?"
 shopt -s nullglob dotglob
 homes=(); for d in "$BACKUP"/Files/*/Users/*/; do d="${d%/}"; [[ "${d##*/}" == Public ]] || homes+=("$d"); done
 ((${#homes[@]})) || die "No user folders in this backup."
-choose "Restore which user into $HOME?" "${homes[@]}"; FROM="$PICK"
-printf '  %s  ->  %s\n' "${FROM##*/}" "$HOME"
+choose "Restore whose files?" "${homes[@]}"; FROM="$PICK"
+DESK="$(xdg-user-dir DESKTOP 2>/dev/null || true)"     # follows the Mint language
+[[ -n "$DESK" && "${DESK%/}" != "${HOME%/}" ]] || DESK="$HOME/Desktop"
+OLD="$DESK/OLD FILES"
+printf '  %s  ->  %s\n' "${FROM##*/}" "$OLD"
 ask "Start?" || exit 0
-
-target_for() {                 # Windows folder name -> folder on this PC (follows the Mint language)
-  local k='' t
-  case "$1" in
-    Desktop) k=DESKTOP;; Documents) k=DOCUMENTS;; Downloads) k=DOWNLOAD;; Pictures) k=PICTURES;; Music) k=MUSIC;; Videos) k=VIDEOS;;
-  esac
-  if [[ -n "$k" ]] && command -v xdg-user-dir >/dev/null; then
-    t="$(xdg-user-dir "$k")"; [[ "$t" != "$HOME" && "$t" != "$HOME/" ]] && { printf '%s' "$t"; return; }
-  fi
-  printf '%s' "$HOME/$1"
-}
 
 section "Copying"
 LIST="$(mktemp)"; trap 'rm -f "$LIST"' EXIT
 COPYFAIL=0
-for d in "$FROM"/*/; do
-  name="$(basename "$d")"
-  [[ "$name" == AppData ]] && continue
-  to="$(target_for "$name")"
-  printf '%s%s -> %s%s\n' "$B" "$name" "$to" "$R"
-  mkdir -p "$to"
-  # Windows shortcuts and desktop.ini do nothing on Mint. chmod: USB drives mark everything executable.
-  rsync -rt --ignore-existing --chmod=D755,F644 --info=progress2 --exclude='*.lnk' --exclude='desktop.ini' "$d" "$to/" || COPYFAIL=1
-  # Rewrite this folder's lines of the checksum list to point at the restored files.
-  P="${d#"$BACKUP"/}" T="$to/" awk 'BEGIN { p = ENVIRON["P"]; t = ENVIRON["T"] }
-    { f = substr($0, 67) } index(f, p) == 1 && f !~ /\.lnk$|\/desktop\.ini$/ { print substr($0, 1, 64) " *" t substr(f, length(p) + 1) }' "$SUMS" >> "$LIST"
-done
+mkdir -p "$OLD"
+rm -f "$OLD/restore-problems.txt"
+# The old folders are kept as they were. Windows shortcuts, desktop.ini and ntuser files do nothing on Mint.
+# chmod: USB drives mark everything executable.
+rsync -rt --ignore-existing --chmod=D755,F644 --info=progress2 --exclude='/AppData' --exclude='*.lnk' --exclude='desktop.ini' \
+  --exclude='[Nn][Tt][Uu][Ss][Ee][Rr].*' "$FROM/" "$OLD/" || COPYFAIL=1
+# Point this user's lines of the checksum list at the restored files.
+P="${FROM#"$BACKUP"/}/" T="$OLD/" awk 'BEGIN { p = ENVIRON["P"]; t = ENVIRON["T"] }
+  { f = substr($0, 67) } index(f, p) != 1 { next } { r = substr(f, length(p) + 1) }
+  r ~ /^AppData\// || r ~ /\.lnk$/ || r ~ /(^|\/)desktop\.ini$/ || tolower(r) ~ /(^|\/)ntuser\.[^\/]*$/ { next }
+  { print substr($0, 1, 64) " *" t r }' "$SUMS" > "$LIST"
 ((COPYFAIL)) && warn "rsync reported errors. The check below names the files."
 
 section "Checking every restored file"
@@ -68,9 +59,9 @@ if ((TOTAL == 0)); then warn "There were no files to restore."
 elif BAD="$(sha256sum --quiet -c "$LIST" 2>&1)"; then good "All $TOTAL restored files match the backup."
 else
   STATUS=1
-  printf '%s\n' "$BAD" > "$HOME/restore-problems.txt"
+  printf '%s\n' "$BAD" > "$OLD/restore-problems.txt"
   printf '%s\n' "$BAD" | head -20
-  warn "Some files are missing or differ. Full list: $HOME/restore-problems.txt"
+  warn "Some files are missing or differ. Full list: $OLD/restore-problems.txt"
 fi
 
 section "Firefox"

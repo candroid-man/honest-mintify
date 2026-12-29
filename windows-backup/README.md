@@ -27,7 +27,11 @@ The backup carries its own restore scripts in `Restore tools`.
 * **Windows:** sign in as the customer and double-click `Start-Restore.cmd`.
 * **Linux Mint:** open a terminal in that folder and run `bash restore-mint.sh` (no sudo).
 
-Both put the personal folders back, check them, and never overwrite an existing file. Both can restore Firefox. For other browsers, import the files in `Browsers`. App settings (`AppData`), other drives, and folders outside the user's own stay in the backup and are listed for you.
+Everything goes into an **OLD FILES** folder on the desktop, with the old folders (Desktop, Downloads, Music and so on) kept as they were inside it. Every file is checked, and running the restore again never overwrites a file that is already there. If it is cut off, run it again.
+
+If OneDrive syncs the new Windows desktop, OLD FILES goes in the user's folder instead, with a shortcut on the desktop. Otherwise OneDrive would upload everything and could fill the customer's account.
+
+Wi-Fi networks go back into the system, and Firefox data goes back into Firefox if you say yes. For other browsers, import the bookmark files in `Browsers`. App settings (`AppData`), other drives, and folders outside the user's own stay in the backup and are listed for you.
 
 ## What is copied
 Everything on the internal drives **except** Windows, installed programs, caches and temporary files. Unfamiliar folders are kept. Document-type files inside `Program Files` are kept too, because old shop and accounting software stores data there. The exact rules are in [`lib/Rules.ps1`](lib/Rules.ps1), and each backup lists what was left out in `Reports`.

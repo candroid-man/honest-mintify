@@ -174,12 +174,19 @@ $code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
 Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))
 
 # ---- restore to Windows
-$lock.Close(); $t = "$work\newuser"; Put "$t\Documents\letter.txt" 'newer file, do not touch'
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t | Out-Host
-Check 'restore never overwrites, and says so' ($LASTEXITCODE -eq 1 -and [IO.File]::ReadAllText("$t\Documents\letter.txt") -like 'newer*' -and @(Get-Content "$t\Restore problems.txt").Count -eq 1)
-Remove-Item $t -Recurse -Force
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t | Out-Host
-Check 'clean restore checks out' ($LASTEXITCODE -eq 0 -and (Test-Path "$t\Restored OneDrive\local.docx") -and (Test-Path "$t\Pictures"))
+$lock.Close(); $t = "$work\newuser"; $o = "$t\Desktop\OLD FILES"
+function Restore([string[]]$More) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t @More | Out-Host; $LASTEXITCODE }
+$code = Restore
+Check 'restore puts everything in OLD FILES on the desktop' ($code -eq 0 -and @(Get-ChildItem $t).Count -eq 1 -and (Test-Path "$o\OneDrive\local.docx") -and (Test-Path "$o\Pictures") -and (Test-Path "$o\Videos.bin") -and -not (Test-Path "$o\AppData") -and -not (Test-Path "$o\RESTORE NOT FINISHED.txt"))
+Put "$o\Documents\letter.txt" 'edited by the customer'
+$code = Restore
+Check 'restoring again never overwrites, and says so' ($code -eq 1 -and [IO.File]::ReadAllText("$o\Documents\letter.txt") -like 'edited*' -and @(Get-Content "$o\Restore problems.txt").Count -eq 1)
+Put "$o\Documents\letter.txt" 'he'; Put "$o\RESTORE NOT FINISHED.txt"
+$code = Restore
+Check 'half-copied file from a cut-off restore is replaced' ($code -eq 0 -and [IO.File]::ReadAllText("$o\Documents\letter.txt") -eq 'hello')
+$t = "$work\newuser2"
+$code = Restore '-Desktop', "$t\OneDrive\Desktop"
+Check 'desktop synced by OneDrive gets only a shortcut' ($code -eq 0 -and (Test-Path "$t\OLD FILES\Documents\letter.txt") -and @(Get-ChildItem "$t\OneDrive" -Recurse -File).Count -eq 1 -and (Test-Path "$t\OneDrive\Desktop\OLD FILES.lnk"))
 
 # hand the backup to the Linux job, with the Wi-Fi files the later runs replaced
 [void](New-Item -ItemType Directory -Force "$root\Wi-Fi"); Copy-Item "$work\wifi-keep\*" "$root\Wi-Fi" -Force

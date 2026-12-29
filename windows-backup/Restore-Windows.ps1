@@ -1,29 +1,18 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Puts a backup made by Backup.ps1 into the signed-in user's folders on a fresh Windows, and checks it.
+  Puts a backup made by Backup.ps1 into an OLD FILES folder on the signed-in user's desktop, and checks it.
 .DESCRIPTION
-  Existing files are never overwritten. AppData, other drives and folders outside the user's own
+  The old folders (Desktop, Downloads, Music...) are kept as they were inside it. AppData, other drives and folders outside the user's own
   are not restored automatically; they are listed so you can copy what is needed.
 #>
 [CmdletBinding()]
-param([string]$Backup, [string]$User, [string]$TargetProfile = $env:USERPROFILE, [switch]$Unattended)
+param([string]$Backup, [string]$User, [string]$TargetProfile = $env:USERPROFILE, [string]$Desktop, [switch]$Unattended)
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Common.ps1"
 . "$PSScriptRoot\lib\Wifi.ps1"
 if (-not $Backup) { $Backup = Split-Path $PSScriptRoot }   # not a param default: PowerShell 5.1 leaves $PSScriptRoot empty there
-
-function Get-TargetFolder([string]$Name) {
-    # Windows may have moved Documents, Desktop or Pictures (for example into OneDrive).
-    if ($TargetProfile -eq $env:USERPROFILE) {
-        $known = @{ Desktop = 'Desktop'; Documents = 'MyDocuments'; Pictures = 'MyPictures'; Music = 'MyMusic'; Videos = 'MyVideos' }[$Name]
-        if ($known) { return [Environment]::GetFolderPath($known) }
-    }
-    # Kept apart so the new OneDrive does not start uploading or merging old files by itself.
-    if ($Name -like 'OneDrive*') { $Name = "Restored $Name" }
-    Join-Path $TargetProfile $Name
-}
 
 function Restore-Firefox([string]$From) {
     $base = Join-Path $TargetProfile 'AppData\Roaming\Mozilla\Firefox'; $ini = Join-Path $base 'profiles.ini'
@@ -50,18 +39,31 @@ try {
     $homes = @(Get-ChildItem -Path (Join-Path $Backup 'Files\*\Users\*') -Directory -Force | Where-Object { $_.Name -ne 'Public' -and (-not $User -or $_.Name -eq $User) })
     if (-not $homes) { Die 'No user folders in this backup.' }
     Section 'Whose files?'
-    $from = if ($homes.Count -eq 1) { $homes[0] } else { Pick "Restore into $TargetProfile from" $homes { param($h) $h.Name } }
-    Say "   $($from.Name)  ->  $TargetProfile" White
+    if (-not $Desktop) { $Desktop = if ($TargetProfile -eq $env:USERPROFILE) { [Environment]::GetFolderPath('Desktop') } else { Join-Path $TargetProfile 'Desktop' } }
+    $old = Join-Path $Desktop 'OLD FILES'; $shortcut = $null
+    if ($Desktop -match '\\OneDrive[^\\]*(\\|$)') {
+        # OneDrive backs up this desktop. Putting everything there would upload it all and could fill the account.
+        $old = Join-Path $TargetProfile 'OLD FILES'; $shortcut = Join-Path $Desktop 'OLD FILES.lnk'
+    }
+    $from = if ($homes.Count -eq 1) { $homes[0] } else { Pick "Restore whose files?" $homes { param($h) $h.Name } }
+    Say "   $($from.Name)  ->  $old" White
+    if ($shortcut) { Say '   OneDrive syncs this desktop, so the folder goes next to it with a shortcut on the desktop. Nothing gets uploaded.' }
     if (-not (Ask 'Start?' $true)) { return }
 
     Section 'Copying'
-    $map = @{}
-    foreach ($d in Get-ChildItem -LiteralPath $from.FullName -Directory -Force | Where-Object Name -ne 'AppData') {
-        $to = Get-TargetFolder $d.Name; $map[$d.Name] = $to
-        Say "   $($d.Name) -> $to" White
-        # /XC /XN /XO: leave anything that already exists alone
-        robocopy $d.FullName $to /E /COPY:DAT /DCOPY:T /XC /XN /XO /XJ /XF desktop.ini /R:2 /W:2 /MT:8 /NJH /NJS /NDL /NP
-        if ($LASTEXITCODE -ge 8) { Warn "Some files in $($d.Name) did not copy. The check below will name them." }
+    # The marker means an earlier restore was cut off, so files that differ are half copies: replace them.
+    # Without it, leave whatever is already there alone (/XC /XN /XO).
+    $marker = Join-Path $old 'RESTORE NOT FINISHED.txt'
+    $keep = if (Test-Path -LiteralPath $marker) { @() } else { '/XC', '/XN', '/XO' }
+    [void](New-Item -ItemType Directory -Force $old)
+    Remove-Item -LiteralPath (Join-Path $old 'Restore problems.txt') -ErrorAction SilentlyContinue
+    Set-Content -LiteralPath $marker 'The restore was cut off. Run Start-Restore.cmd again.'
+    robocopy $from.FullName $old /E /COPY:DAT /DCOPY:T $keep /XJ /XD (Join-Path $from.FullName 'AppData') /XF desktop.ini 'ntuser.*' /R:2 /W:2 /MT:8 /NJH /NJS /NDL /NP
+    if ($LASTEXITCODE -ge 8) { Warn 'Some files did not copy. The check below will name them.' }
+    Remove-Item -LiteralPath $marker
+    if ($shortcut) {
+        [void](New-Item -ItemType Directory -Force $Desktop)
+        $l = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut); $l.TargetPath = $old; $l.Save()
     }
 
     Section 'Checking'
@@ -71,15 +73,15 @@ try {
     foreach ($l in [IO.File]::ReadLines((Join-Path $Backup 'SHA256SUMS.txt'))) {
         $p = $l.Substring(66)
         if (-not $p.StartsWith($prefix)) { continue }
-        $rest = $p.Substring($prefix.Length); $cut = $rest.IndexOf('/')
-        if ($cut -lt 1 -or -not $map.ContainsKey($rest.Substring(0, $cut)) -or $rest -like '*/desktop.ini') { continue }
-        $check.Paths.Add($map[$rest.Substring(0, $cut)] + $rest.Substring($cut).Replace('/', '\')); $check.Hashes.Add($l.Substring(0, 64))
+        $rest = $p.Substring($prefix.Length)
+        if ($rest -like 'AppData/*' -or $rest -match '(^|/)(desktop\.ini|ntuser\.[^/]*)$') { continue }
+        $check.Paths.Add((Join-Path $old $rest.Replace('/', '\'))); $check.Hashes.Add($l.Substring(0, 64))
     }
     Watch-Worker $check 0 { 0 } { '{0:N0} of {1:N0} files checked ' -f $check.Done, $check.Paths.Count }
     if ($check.Failed.Count) {
         Write-Host "   $($check.Failed.Count) files are missing or differ from the backup:" -ForegroundColor Red
         $check.Failed | Select-Object -First 20 | ForEach-Object { Say "     $_" Red }
-        $list = Join-Path $TargetProfile 'Restore problems.txt'; $check.Failed | Set-Content -Encoding UTF8 -LiteralPath $list; Say "   Full list: $list"
+        $list = Join-Path $old 'Restore problems.txt'; $check.Failed | Set-Content -Encoding UTF8 -LiteralPath $list; Say "   Full list: $list"
     } else { Good ('All {0:N0} restored files match the backup.' -f $check.Paths.Count) }
 
     Section 'Browsers'
