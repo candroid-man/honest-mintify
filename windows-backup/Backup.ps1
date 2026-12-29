@@ -78,7 +78,7 @@ try {
         if (Ask "Continue the unfinished backup '$($o.Name)'?" $true) { $resume = $o.FullName; break }
     }
     $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}' -f $Customer, $env:COMPUTERNAME, (Get-Date)) }
-    $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'; $PwDir = Join-Path $BrowserDir 'Passwords'
+    $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'
 
     # ---------------------------------------------------------------- health checks
     Section 'Checking this PC'
@@ -152,8 +152,8 @@ try {
     if ($target.FS -eq 'FAT32' -and $scan.LargestFile -ge 4GB - 1) { Die 'The backup drive is FAT32, which cannot hold files over 4 GB, and this PC has some. Reformat it as exFAT or NTFS.' }
     Good 'It fits.'
 
-    # ---------------------------------------------------------------- reports, browsers, passwords
-    foreach ($d in $FilesDir, $Reports, $PwDir) { [void](New-Item -ItemType Directory -Force $d) }
+    # ---------------------------------------------------------------- reports and browsers
+    foreach ($d in $FilesDir, $Reports, $BrowserDir) { [void](New-Item -ItemType Directory -Force $d) }
     Get-ChildItem -LiteralPath $Root -Filter 'RESULT - *.txt' | Remove-Item
     "This backup did not finish. DO NOT WIPE THE PC.`r`nRun Start-Backup.cmd again with this drive to continue it." | Set-Content -LiteralPath (Join-Path $Root 'RESULT - NOT FINISHED.txt')
     $scan.CloudOnly | Select-Object Path, Size | Export-Csv (Join-Path $Reports 'Cloud-only files.csv') -NoTypeInformation -Encoding UTF8
@@ -171,20 +171,11 @@ try {
     try {
         $browsers = @(Export-Browsers $users $src $BrowserDir)
         foreach ($b in $browsers) { Say ("   {0} / {1} / {2}: {3} bookmarks, {4} passwords" -f $b.User, $b.Browser, $b.Profile, $b.Bookmarks, $b.Logins) }
-        # The elevated window may belong to a different administrator, so ask who owns the desktop.
-        $me = $env:USERNAME
-        $ex = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Select-Object -First 1
-        if ($ex) {
-            $sid = (Invoke-CimMethod -InputObject $ex -MethodName GetOwnerSid).Sid
-            $path = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").LocalPath
-            if ($path) { $me = Split-Path $path -Leaf }
-        }
-        if ($browsers) { Request-Passwords $browsers $me $PwDir } else { Say '   No browser profiles found.' }
+        if (-not $browsers) { Say '   No browser profiles found.' }
     } catch { Warn $_.Exception.Message; [void]$Notes.Add("The browser step failed, so passwords and bookmarks may be missing: $($_.Exception.Message)") }
-    $browsers | Select-Object User, Browser, Profile, Bookmarks, Logins, @{ n = 'Passwords captured'; e = { $_.Captured } }, CsvRows, Note | Export-Csv (Join-Path $Reports 'Browsers.csv') -NoTypeInformation -Encoding UTF8
+    $browsers | Select-Object User, Browser, Profile, Bookmarks, Logins, @{ n = 'Passwords saved'; e = { $_.Captured } }, Note | Export-Csv (Join-Path $Reports 'Browsers.csv') -NoTypeInformation -Encoding UTF8
     foreach ($b in $browsers) {
-        if ($b.Captured -eq 'NO') { [void]$Notes.Add("PASSWORDS NOT CAPTURED: $($b.User) / $($b.Browser) / $($b.Profile), $(if ($b.Logins -lt 0) { 'unknown number' } else { $b.Logins }) saved. $($b.Note)") }
-        elseif ($b.CsvRows -and $b.Note) { [void]$Notes.Add("$($b.User) / $($b.Browser) / $($b.Profile): $($b.Note)") }
+        if ($b.Captured -eq 'NO') { [void]$Notes.Add("PASSWORDS NOT SAVED: $($b.User) / $($b.Browser) / $($b.Profile), $(if ($b.Logins -lt 0) { 'unknown number' } else { $b.Logins }) in the browser. $($b.Note)") }
         if ($b.Bookmarks -lt 0) { [void]$Notes.Add("Bookmarks not converted: $($b.User) / $($b.Browser) / $($b.Profile). The browser's own file is still in the backup.") }
     }
 

@@ -1,18 +1,16 @@
-# Bookmarks, and a guided password export.
+# Bookmarks, and a count of saved passwords.
 #
 # Passwords in Chrome, Edge and friends are encrypted with keys that die with the old Windows
-# install, so copying the browser folder does NOT bring them back. The only dependable way is the
-# browser's own export, which the customer unlocks with their PIN. This file counts how many logins
-# each browser holds, walks you through that export, and says plainly what was not captured.
-# It never decrypts anything itself. Firefox is different: its profile files carry over as they are.
+# install, so they cannot be backed up from here. This file only counts them, so the result can say
+# they were not saved. Firefox is different: its profile files carry over as they are.
 
 $Chromium = @(
-    @{ Name = 'Chrome';  Path = 'Local\Google\Chrome\User Data';               Page = 'chrome://password-manager/settings'; How = 'next to "Export passwords" click "Download file"' }
-    @{ Name = 'Edge';    Path = 'Local\Microsoft\Edge\User Data';              Page = 'edge://settings/passwords';          How = 'open the ... menu on the Passwords page, then "Export passwords"' }
-    @{ Name = 'Brave';   Path = 'Local\BraveSoftware\Brave-Browser\User Data'; Page = 'brave://password-manager/settings';  How = 'next to "Export passwords" click "Download file"' }
-    @{ Name = 'Vivaldi'; Path = 'Local\Vivaldi\User Data';                     Page = 'chrome://password-manager/settings'; How = 'next to "Export passwords" click "Download file"' }
-    @{ Name = 'Opera';   Path = 'Roaming\Opera Software\Opera Stable';         Page = 'opera://password-manager/settings';  How = 'next to "Export passwords" click "Download file"' }
-    @{ Name = 'Opera GX'; Path = 'Roaming\Opera Software\Opera GX Stable';     Page = 'opera://password-manager/settings';  How = 'next to "Export passwords" click "Download file"' }
+    @{ Name = 'Chrome';  Path = 'Local\Google\Chrome\User Data' }
+    @{ Name = 'Edge';    Path = 'Local\Microsoft\Edge\User Data' }
+    @{ Name = 'Brave';   Path = 'Local\BraveSoftware\Brave-Browser\User Data' }
+    @{ Name = 'Vivaldi'; Path = 'Local\Vivaldi\User Data' }
+    @{ Name = 'Opera';   Path = 'Roaming\Opera Software\Opera Stable' }
+    @{ Name = 'Opera GX'; Path = 'Roaming\Opera Software\Opera GX Stable' }
 )
 
 function SafeName([string]$t) { ($t -replace '[\\/:*?"<>|\x00-\x1f]', '_').Trim(' .') }
@@ -84,7 +82,7 @@ function Export-Browsers([object[]]$Users, $Src, [string]$OutDir) {
                 $dbs = @('Login Data', 'Login Data For Account' | ForEach-Object { Join-Path $d.FullName $_ } | Where-Object { Test-Path -LiteralPath $_ })
                 if (-not $dbs -and -not (Test-Path -LiteralPath $marks)) { continue }
                 $row = [pscustomobject]@{ User = $u.Name; Browser = $b.Name; Folder = $d.Name; Profile = $(if ($labels[$d.Name]) { $labels[$d.Name] } else { $d.Name })
-                    Logins = 0; Bookmarks = 0; Captured = 'none saved'; CsvRows = $null; Note = ''; Page = $b.Page; How = $b.How }
+                    Logins = 0; Bookmarks = 0; Captured = 'none saved'; Note = '' }
                 foreach ($db in $dbs) {
                     try { $row.Logins += [int](Read-Db $db $Src 'SELECT count(*) FROM logins WHERE blacklisted_by_user=0')[0][0] }
                     catch { $row.Logins = -1; $row.Note = "could not count saved passwords: $($_.Exception.Message)"; break }
@@ -105,7 +103,7 @@ function Export-Browsers([object[]]$Users, $Src, [string]$OutDir) {
         foreach ($d in @(Get-ChildItem -LiteralPath $ff -Directory -Force -ErrorAction SilentlyContinue)) {
             $places = Join-Path $d.FullName 'places.sqlite'; $logins = Join-Path $d.FullName 'logins.json'
             if (-not (Test-Path -LiteralPath $places) -and -not (Test-Path -LiteralPath $logins)) { continue }
-            $row = [pscustomobject]@{ User = $u.Name; Browser = 'Firefox'; Folder = $d.Name; Profile = $d.Name; Logins = 0; Bookmarks = 0; Captured = 'none saved'; CsvRows = $null; Note = ''; Page = ''; How = '' }
+            $row = [pscustomobject]@{ User = $u.Name; Browser = 'Firefox'; Folder = $d.Name; Profile = $d.Name; Logins = 0; Bookmarks = 0; Captured = 'none saved'; Note = '' }
             if (Test-Path -LiteralPath $logins) {
                 try { $row.Logins = @((Get-Content -Raw -Encoding UTF8 -LiteralPath $logins | ConvertFrom-Json).logins).Count } catch { $row.Logins = -1 }
                 if ($row.Logins -ne 0) {
@@ -123,40 +121,4 @@ function Export-Browsers([object[]]$Users, $Src, [string]$OutDir) {
             $row
         }
     }
-}
-
-function Request-Passwords([object[]]$Rows, [string]$SignedInUser, [string]$Dir) {
-    $todo = @($Rows | Where-Object { $_.Captured -eq 'NO' -and $_.Page })
-    if (-not $todo) { Good 'No browser here needs a password export.'; return }
-    Say '   These browsers hold saved passwords that will be LOST in the wipe unless exported now:'
-    foreach ($r in $todo) { Say ("     - {0} / {1} / {2}: {3} saved" -f $r.User, $r.Browser, $r.Profile, $(if ($r.Logins -lt 0) { 'unknown number' } else { $r.Logins })) Yellow }
-    if ($Unattended) { return }
-    Say '   Do this with the customer: the browser asks for their Windows PIN or password.'
-    Say '   Exports are plain text. Anyone holding this drive can read them, so delete them after the restore.' Yellow
-    foreach ($r in $todo) {
-        if ($r.User -ne $SignedInUser) { $r.Note = "belongs to $($r.User), who is not signed in"; Warn "$($r.Browser) ($($r.Profile)): sign in to Windows as $($r.User) and run this again to export."; continue }
-        Write-Host ''
-        Say "   $($r.Browser), profile '$($r.Profile)'" White
-        if (-not (Ask 'Export these passwords now?' $true)) { $r.Note = 'skipped by technician'; continue }
-        try { Set-Clipboard $r.Page } catch { }
-        Say "     1. Open $($r.Browser) and switch to profile '$($r.Profile)'"
-        Say "     2. Go to $($r.Page)   (copied, just paste it in the address bar)"
-        Say "     3. There, $($r.How)"
-        Say "     4. Save the file into: $Dir"
-        while ($true) {
-            $a = Read-Host '   Press Enter once it is saved, or type S to skip'
-            if ($a -match '^s') { $r.Note = 'skipped by technician'; break }
-            $new = Get-ChildItem -LiteralPath $Dir -Filter *.csv | Where-Object Name -notlike 'saved - *' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-            if (-not $new) { Warn "No .csv file in $Dir yet."; continue }
-            $csv = @(Import-Csv -LiteralPath $new.FullName -Encoding UTF8)
-            if (-not $csv -or -not ($csv[0].PSObject.Properties.Name -contains 'password')) { Warn "$($new.Name) is not a password export, or it is empty."; continue }
-            $name = 'saved - ' + (SafeName "$($r.User) - $($r.Browser) - $($r.Profile) ($($r.Folder))") + '.csv'
-            Move-Item -LiteralPath $new.FullName -Destination (Join-Path $Dir $name) -Force
-            $r.CsvRows = $csv.Count; $r.Captured = 'yes, exported'
-            if ($r.Logins -gt $csv.Count) { $r.Note = "browser stores $($r.Logins) entries, export has $($csv.Count); check that nothing is missing"; Warn $r.Note }
-            else { Good "$($csv.Count) passwords exported." }
-            break
-        }
-    }
-    Remove-Variable csv -ErrorAction SilentlyContinue
 }

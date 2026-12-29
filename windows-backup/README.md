@@ -9,13 +9,12 @@ Copy the whole `windows-backup` folder onto a USB drive formatted as **exFAT** o
 1. Sign in to the customer's Windows account, plug in the charger and the USB (and their storage drive, if you are using one).
 2. Double-click `Start-Backup.cmd` and accept the administrator prompt.
 3. Pick the drive to save to, type a name or ticket number, and answer the questions.
-4. If a browser has saved passwords, do that step **with the customer**, since the browser asks for their Windows PIN.
-5. After that it runs by itself. Do not wipe until you see the result:
+4. After that it runs by itself. Do not wipe until you see the result:
 
 | Result | Meaning |
 | --- | --- |
 | **SAFE TO WIPE** | Every file was copied and matches the original. |
-| **READ BEFORE WIPING** | Every file matches, but something needs a human: cloud-only files, passwords not exported, a drive you skipped. |
+| **READ BEFORE WIPING** | Every file matches, but something needs a human: cloud-only files, browser passwords that could not be saved, a drive you skipped. |
 | **DO NOT WIPE** | Something could not be copied or read. It is named on screen and in the `RESULT` file. |
 
 If it is interrupted, run it again with the same drive and it offers to continue.
@@ -38,9 +37,9 @@ Everything on the internal drives **except** Windows, installed programs, caches
 * Files encrypted with Windows EFS are saved decrypted, because they could never be opened after a wipe. This works for the signed-in user's files; others are reported as problems.
 
 ## Browser passwords
-Chrome, Edge and similar browsers lock saved passwords to the Windows install, so copying their folders does not bring passwords back. The script counts the saved passwords in each profile, walks you through the browser's own export, and reports any that were not captured. Passkeys may not be part of an export. Other Windows users must sign in themselves for theirs.
+Firefox passwords are saved with the profile and come back with the restore.
 
-**Exported passwords are plain text.** Keep the drive with you, and say yes when the restore script offers to delete them. Files deleted from a USB can sometimes be recovered, so format a shop USB between customers.
+Chrome, Edge and similar browsers lock saved passwords to the Windows install, so the script cannot back them up and does not try. It counts them and names those browsers in the result as `PASSWORDS NOT SAVED`. Unless the customer syncs them to an account or exports them from the browser, they are gone after the wipe.
 
 ## What it cannot do
 * It cannot stop someone holding down the power button, or Windows restarting for an update that had already begun.

@@ -89,10 +89,7 @@ try {
     }
     $bk = Join-Path $Backup 'Browsers'
     foreach ($f in Get-ChildItem -LiteralPath $bk -Filter '*bookmarks.html' -ErrorAction SilentlyContinue) { Say "   Bookmarks: $($f.FullName)" }
-    $pw = @(Get-ChildItem -LiteralPath (Join-Path $bk 'Passwords') -Filter *.csv -ErrorAction SilentlyContinue)
-    foreach ($f in $pw) { Say "   Passwords: $($f.FullName)" }
-    Say '   Chrome, Edge, Brave: Bookmarks menu > Import; passwords under Password Manager > Settings > Import.'
-    if ($pw -and (Ask 'Once the passwords are imported: delete the plain-text password files from the backup now?' $false)) { $pw | Remove-Item -Force; Good 'Password files deleted.' }
+    Say '   Chrome, Edge, Brave: Bookmarks menu > Import. Their passwords are not in the backup.'
 
     Section 'Not restored automatically'
     Say '   App settings (AppData) stay in the backup. Also look at:'

@@ -73,12 +73,12 @@ if ($cloud) {
     Check 'online-only file was not downloaded' ((Get-Item "$od\online.docx").Attributes -band [IO.FileAttributes]::Offline)
 }
 Check 'link reported' (($res -join "`n") -like '*Documents\linked*')
-Check 'uncaptured passwords reported with the right count' (($res -join "`n") -like '*PASSWORDS NOT CAPTURED: bob / Chrome / Default, 2 saved*')
+Check 'unsaved passwords reported with the right count' (($res -join "`n") -like '*PASSWORDS NOT SAVED: bob / Chrome / Default, 2 in the browser*')
 $html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Chrome*.html")[0].FullName)
 Check 'Chrome bookmarks converted' ($html -match '>Caf(&#233;|\xE9) &amp; &lt;Shop&gt;<' -and ([regex]::Matches($html, '<A HREF')).Count -eq 2)
 $html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Firefox*.html")[0].FullName)
 Check 'Firefox bookmarks converted' (([regex]::Matches($html, 'fox\.example')).Count -eq 1 -and $html -like '*Bookmarks Toolbar*')
-Check 'Firefox passwords counted as captured' ((Import-Csv "$root\Reports\Browsers.csv" | Where-Object Browser -eq Firefox).'Passwords captured' -like 'yes*')
+Check 'Firefox passwords counted as saved' ((Import-Csv "$root\Reports\Browsers.csv" | Where-Object Browser -eq Firefox).'Passwords saved' -like 'yes*')
 Write-Host '--- apps'; Import-Csv "$root\Reports\Apps.csv" | Format-Table Name, Kind, 'On Linux Mint' | Out-String -Width 160 | Out-Host
 Check 'apps listed' (@(Import-Csv "$root\Reports\Apps.csv").Count -gt 0)
 $after = @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-ItemProperty $ux -ErrorAction SilentlyContinue | Out-String), (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'), @(Get-CimInstance Win32_ShadowCopy).Count) -join '|'

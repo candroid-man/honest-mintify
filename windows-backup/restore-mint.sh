@@ -104,13 +104,8 @@ elif ((${#ff[@]} == 0)); then echo "No Firefox profile in this backup."; fi
 
 section "Other browsers"
 for f in "$BACKUP"/Browsers/*bookmarks.html; do echo "Bookmarks: $f"; done
-pw=("$BACKUP"/Browsers/Passwords/*.csv)
-for f in "${pw[@]}"; do echo "Passwords: $f"; done
-echo "Firefox: Bookmarks > Manage bookmarks > Import and Backup > Import from HTML; Passwords > ... > Import from a file."
-echo "Chrome or Brave: Bookmark manager > Import; Password Manager > Settings > Import."
-if ((${#pw[@]})) && ask "Once the passwords are imported: delete the plain-text password files from the backup now?"; then
-  rm -f -- "${pw[@]}"; good "Password files deleted."
-fi
+echo "Firefox: Bookmarks > Manage bookmarks > Import and Backup > Import from HTML."
+echo "Chrome or Brave: Bookmark manager > Import. Their passwords are not in the backup."
 
 section "Not restored automatically"
 echo "App settings (AppData) stay in the backup, along with:"
