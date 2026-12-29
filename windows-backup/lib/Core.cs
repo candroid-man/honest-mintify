@@ -298,7 +298,7 @@ namespace HonestBackup
         public bool Running { get { return thread != null && thread.IsAlive; } }
         public void Start()
         {
-            thread = new Thread(delegate() { try { Run(); } catch (Exception e) { Fatal = e.ToString(); } }, 64 << 20);
+            thread = new Thread(delegate() { try { Run(); } catch (IOException e) { Fatal = e.Message; } catch (Exception e) { Fatal = e.ToString(); } }, 64 << 20);
             thread.IsBackground = true;
             thread.Start();
         }
@@ -470,6 +470,8 @@ namespace HonestBackup
     {
         public List<Job> Jobs; public string DestFiles, LogPath, RoboExe = "robocopy.exe"; public int Threads = 8;
         public int WorstExit, JobsDone; public long Files, ListedBytes;
+        internal const string Gone = "The backup drive disappeared. Check the cable, then run the backup again to resume.";
+        int lastLook;
         long finishedIo; Process cur; readonly object gate = new object();
 
         // Bytes robocopy has written so far, including inside a large file that is still copying.
@@ -518,11 +520,19 @@ namespace HonestBackup
 
         protected override void Run()
         {
+            // Unplugging the drive can also surface here first, as a failed write to the log on it.
+            try { RunJobs(); }
+            catch (IOException) { if (Directory.Exists(DestFiles)) throw; }
+            if (Fatal == null && !Directory.Exists(DestFiles)) Fatal = Gone;
+        }
+
+        void RunJobs()
+        {
             using (StreamWriter log = new StreamWriter(LogPath, true, new UTF8Encoding(false)))
             {
                 foreach (Job j in Jobs)
                 {
-                    if (!Directory.Exists(DestFiles)) { Fatal = "The backup drive disappeared. Check the cable, then run the backup again to resume."; return; }
+                    if (!Directory.Exists(DestFiles)) { Fatal = Gone; return; }
                     if (j.Names == null) { One(j, null, log); }
                     else
                     {
@@ -563,16 +573,23 @@ namespace HonestBackup
                 Leash(p);
                 if (Stopping) OnCancel();
                 string line;
-                while ((line = p.StandardOutput.ReadLine()) != null)
+                try { while ((line = p.StandardOutput.ReadLine()) != null)
                 {
                     line = line.Trim('\uFEFF', '\0', ' ', '\t', '\r');
                     if (line == "") continue;
                     log.WriteLine(line);
+                    // With the drive unplugged, robocopy would fail and wait on every remaining file. Stop it instead.
+                    if (Environment.TickCount - lastLook > 1000 || Environment.TickCount < lastLook)
+                    {
+                        lastLook = Environment.TickCount;
+                        if (!Directory.Exists(DestFiles)) { Fatal = Gone; Stopping = true; OnCancel(); }
+                    }
                     Match m = FileLine.Match(line);
                     if (!m.Success) continue;
                     Interlocked.Add(ref ListedBytes, long.Parse(m.Groups[1].Value)); Files++;
                     Current = m.Groups[2].Value;
-                }
+                } }
+                catch (IOException) { OnCancel(); throw; }
                 p.WaitForExit();
                 lock (gate)
                 {
@@ -612,7 +629,9 @@ namespace HonestBackup
         {
             int err; e.ErrB = null;
             e.B = Util.Hash(DestOf(e), true, tick, out err);
-            if (e.B == null) e.ErrB = Util.Err(err);
+            if (e.B != null) return;
+            e.ErrB = Util.Err(err);
+            if (!Directory.Exists(DestFiles)) { Stopping = true; throw new IOException(Copier.Gone); }
         }
 
         bool Settle(Entry e)
