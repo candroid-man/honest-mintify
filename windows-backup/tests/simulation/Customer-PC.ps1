@@ -16,6 +16,10 @@ public static class Con {
 '@
 [void][Con]::SetConsoleCtrlHandler([IntPtr]::Zero, $false)   # let programs started from here receive Ctrl+C
 
+$7z = 'C:\Program Files\7-Zip\7z.exe'   # not on the PATH, and not on every machine image
+if (-not (Test-Path $7z)) { choco install 7zip -y --no-progress | Out-Host }
+if (-not (Test-Path $7z)) { throw '7-Zip is not on this test machine' }
+
 Write-Host '=== the customer'
 pip install --quiet selenium 2>&1 | Out-Null
 foreach ($u in 'margaret', 'dave') {
@@ -128,7 +132,7 @@ Write-Host '=== pack for the other machines'
 Get-ChildItem "$folder\Files" -Directory | Where-Object Name -ne 'C' | Remove-Item -Recurse -Force
 Copy-Item "$work\margaret.json", "$work\dave.json" "$folder\"
 Push-Location $folder
-7z a -mx1 -bso0 -bsp0 "$env:GITHUB_WORKSPACE\sim.7z" 'Files\C\Users\margaret' 'Files\C\Users\dave' Browsers Reports Wi-Fi 'Restore tools' SHA256SUMS.txt 'RESULT*' *.json
+& $7z a -mx1 -bso0 -bsp0 "$env:GITHUB_WORKSPACE\sim.7z" 'Files\C\Users\margaret' 'Files\C\Users\dave' Browsers Reports Wi-Fi 'Restore tools' SHA256SUMS.txt 'RESULT*' *.json
 Check 'packed' ($LASTEXITCODE -eq 0); Pop-Location
 [CloudFiles]::Unregister("$m\OneDrive")
 Write-Host "`n$fails failed"; exit [int]($fails -gt 0)

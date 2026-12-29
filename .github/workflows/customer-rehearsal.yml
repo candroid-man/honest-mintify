@@ -33,7 +33,10 @@ jobs:
       - name: Restore on a different Windows
         shell: powershell
         run: |
-          7z x -bso0 -bsp0 -oC:\usb sim.7z; Remove-Item sim.7z
+          $7z = 'C:\Program Files\7-Zip\7z.exe'   # not on the PATH, and not on every machine image
+          if (-not (Test-Path $7z)) { choco install 7zip -y --no-progress | Out-Host }
+          if (-not (Test-Path $7z)) { throw '7-Zip is not on this test machine' }
+          & $7z x -bso0 -bsp0 -oC:\usb sim.7z; if ($LASTEXITCODE) { throw 'could not unpack' }; Remove-Item sim.7z
           ./windows-backup/tests/simulation/New-Windows.ps1 C:\usb
   new-mint:
     needs: customer-pc

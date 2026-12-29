@@ -47,6 +47,7 @@ def chromium(kind, folder):
 
 
 def firefox(folder, script, *args):
+    os.makedirs(folder, exist_ok=True)   # Firefox will not start with a profile folder that does not exist
     o = webdriver.FirefoxOptions()
     for a in ("-headless", "-profile", folder): o.add_argument(a)
     exe = os.environ.get("GECKO") or os.path.join(os.environ["GECKOWEBDRIVER"], "geckodriver.exe" if os.name == "nt" else "geckodriver")
@@ -67,7 +68,6 @@ cmd, rest = sys.argv[1], sys.argv[2:]
 if cmd == "seed-chromium":
     chromium(*rest)
 elif cmd == "seed-firefox":
-    os.makedirs(rest[0], exist_ok=True)
     print(firefox(rest[0], """
       const {PlacesUtils} = ChromeUtils.importESModule('resource://gre/modules/PlacesUtils.sys.mjs');
       for (const [t,u] of arguments[1]) await PlacesUtils.bookmarks.insert({parentGuid: PlacesUtils.bookmarks.toolbarGuid, title: t, url: u});
