@@ -62,3 +62,5 @@ Run from an administrator PowerShell: `.\Backup.ps1 -SkipGames` leaves out Steam
 
 ## Tests
 `tests/Test-Backup.ps1` runs on a real Windows machine for every change, against an exFAT disk. The backup it makes is then restored on Linux by `tests/test-mint-restore.sh`.
+
+The `Customer rehearsal` workflow does a whole job on throwaway machines: it backs up a full Windows C: drive with real user accounts and browsers, cancels it, pulls the virtual USB, finishes it, and restores on a second Windows and on Linux Mint. It takes about an hour, so start it by hand from the repository's Actions tab after changing the backup or restore.
