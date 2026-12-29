@@ -144,6 +144,31 @@ $code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'T
 Check 'interrupted backup resumes in the same folder' ($code -eq 2 -and @(Get-ChildItem V:\Backups -Directory).Count -eq 1 -and (Test-Path "$b\Videos.bin"))
 Check 'left-over settings were cleaned up' ((powercfg /getactivescheme) -notlike '*Honest Backup*' -and -not (Test-Path "$env:ProgramData\HonestBackup"))
 
+# ---- worst half-copied file: right size and date, so robocopy skips it, but the end was never written
+$v1 = "$b\Videos.bin"; $when = (Get-Item $v1).LastWriteTimeUtc
+$fs = [IO.File]::OpenWrite($v1); $fs.Position = 150MB; $zero = New-Object byte[] (50MB); $fs.Write($zero, 0, $zero.Length); $fs.Close(); (Get-Item $v1).LastWriteTimeUtc = $when
+Get-ChildItem "$root\RESULT*" | Remove-Item; Set-Content "$root\RESULT - NOT FINISHED.txt" 'x'
+$code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'Test'
+Check 'half-copied file that looks complete is caught and replaced' ($code -eq 2 -and (Get-FileHash $v1).Hash -eq (Get-FileHash "$bob\Videos.bin").Hash)
+
+# ---- kill the whole program in the middle of copying, as closing the window or Task Manager would
+Remove-Item N:\Backups -Recurse -Force
+$p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Unattended -Destination N:\Backups -SourceRoot $drive -Customer Killed"
+$t0 = Get-Date; while (-not (Get-Process robocopy -ErrorAction SilentlyContinue) -and ((Get-Date) - $t0).TotalSeconds -lt 180) { Start-Sleep -Milliseconds 20 }
+$seen = [bool](Get-Process robocopy -ErrorAction SilentlyContinue); $p.Kill(); $p.WaitForExit(); Start-Sleep 2
+$k = (Get-ChildItem N:\Backups -Directory)[0].FullName
+Check 'killed run: copying had started, and robocopy stopped with it' ($seen -and -not (Get-Process robocopy -ErrorAction SilentlyContinue))
+Check 'killed run: folder is marked not finished' ((Test-Path "$k\RESULT - NOT FINISHED.txt") -and @(Get-ChildItem "$k\RESULT*").Count -eq 1)
+$code = Run '-Destination', 'N:\Backups', '-SourceRoot', $drive, '-Customer', 'Killed'
+Check 'killed run: next run finishes it in the same folder and cleans up' ($code -eq 2 -and @(Get-ChildItem N:\Backups -Directory).Count -eq 1 -and -not (Test-Path "$k\RESULT - NOT FINISHED.txt") -and (powercfg /getactivescheme) -notlike '*Honest Backup*' -and -not (Test-Path "$env:ProgramData\HonestBackup"))
+
+# ---- Ctrl+C: the worker is told to stop and robocopy goes with it
+$s2 = New-Object HonestBackup.Source; $s2.Name = 'C'; $s2.Live = "$drive\"; $s2.RoboRoot = "$drive\"
+$c = New-Object HonestBackup.Copier; $c.Jobs = New-Object 'Collections.Generic.List[HonestBackup.Job]'; $c.DestFiles = "$work\cancel"; $c.LogPath = "$work\cancel.log"; [void](New-Item -ItemType Directory $c.DestFiles)
+1..200 | ForEach-Object { $j = New-Object HonestBackup.Job; $j.Src = $s2; $j.Rel = 'Users\bob\Music'; $j.Recurse = $true; $c.Jobs.Add($j) }
+$c.Start(); while (-not (Get-Process robocopy -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 20 }; $c.Cancel(); Start-Sleep 1
+Check 'cancel stops the copy at once' (-not $c.Running -and $c.JobsDone -lt 200 -and -not (Get-Process robocopy -ErrorAction SilentlyContinue))
+
 # ---- the whole real C: drive onto a disk that is far too small: scans everything, copies nothing
 $code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
 Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))

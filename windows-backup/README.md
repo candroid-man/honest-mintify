@@ -17,7 +17,7 @@ Copy the whole `windows-backup` folder onto a USB drive formatted as **exFAT** o
 | **READ BEFORE WIPING** | Every file matches, but something needs a human: cloud-only files, browser passwords that could not be saved, a drive you skipped. |
 | **DO NOT WIPE** | Something could not be copied or read. It is named on screen and in the `RESULT` file. |
 
-If it is interrupted, run it again with the same drive and it offers to continue.
+If it is cancelled, loses power, or the drive comes loose, the folder on the drive says `RESULT - NOT FINISHED`. Run it again with the same drive and it offers to continue. It checks every file again from the start, so a half-copied file cannot slip through.
 
 `SAFE TO WIPE` covers what the script can see. Before wiping, still open the backup, look at a few files, and ask the customer if anything unusual lives on the PC.
 

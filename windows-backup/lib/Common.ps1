@@ -36,29 +36,31 @@ function Watch-Worker($Worker, [double]$Total, [scriptblock]$Done, [scriptblock]
     $Worker.Start()
     $sw = [Diagnostics.Stopwatch]::StartNew(); $marks = New-Object Collections.Queue; $lastPrint = -10.0
     $live = -not [Console]::IsOutputRedirected
-    while ($true) {
-        $running = $Worker.Running
-        $now = $sw.Elapsed.TotalSeconds; $d = [double](& $Done)
-        $marks.Enqueue(@($now, $d)); while ($marks.Count -gt 40) { [void]$marks.Dequeue() }
-        $old = $marks.Peek(); $rate = if ($now - $old[0] -gt 0.5) { [math]::Max(0, ($d - $old[1]) / ($now - $old[0])) } else { 0 }
-        $line = ''
-        if ($Total -gt 0) {
-            $p = [math]::Min(1, $d / $Total); $fill = [int][math]::Floor($p * 24)
-            $eta = if ($rate -gt 0) { [TimeSpan]::FromSeconds([math]::Min(359999, ($Total - [math]::Min($d, $Total)) / $rate)) } else { $null }
-            $left = if ($eta) { '{0:00}:{1:mm\:ss} left' -f [math]::Floor($eta.TotalHours), $eta } else { '--:--:-- left' }
-            $line = '[{0}{1}] {2,5:0.0}%  {3} of {4}  {5}/s  {6}  ' -f ('#' * $fill), ('-' * (24 - $fill)), ($p * 100), (Size ([math]::Min($d, $Total))), (Size $Total), (Size $rate), $left
+    try {
+        while ($true) {
+            $running = $Worker.Running
+            $now = $sw.Elapsed.TotalSeconds; $d = [double](& $Done)
+            $marks.Enqueue(@($now, $d)); while ($marks.Count -gt 40) { [void]$marks.Dequeue() }
+            $old = $marks.Peek(); $rate = if ($now - $old[0] -gt 0.5) { [math]::Max(0, ($d - $old[1]) / ($now - $old[0])) } else { 0 }
+            $line = ''
+            if ($Total -gt 0) {
+                $p = [math]::Min(1, $d / $Total); $fill = [int][math]::Floor($p * 24)
+                $eta = if ($rate -gt 0) { [TimeSpan]::FromSeconds([math]::Min(359999, ($Total - [math]::Min($d, $Total)) / $rate)) } else { $null }
+                $left = if ($eta) { '{0:00}:{1:mm\:ss} left' -f [math]::Floor($eta.TotalHours), $eta } else { '--:--:-- left' }
+                $line = '[{0}{1}] {2,5:0.0}%  {3} of {4}  {5}/s  {6}  ' -f ('#' * $fill), ('-' * (24 - $fill)), ($p * 100), (Size ([math]::Min($d, $Total))), (Size $Total), (Size $rate), $left
+            }
+            $line += (& $Extra)
+            if ($live) {
+                $w = 100; try { $w = [Console]::WindowWidth - 1 } catch { }
+                $room = $w - $line.Length - 1; $cur = [string]$Worker.Current
+                if ($room -gt 12) { if ($cur.Length -gt $room) { $cur = '...' + $cur.Substring($cur.Length - $room + 3) }; $line += ' ' + $cur }
+                if ($line.Length -gt $w) { $line = $line.Substring(0, $w) }
+                Write-Host -NoNewline ("`r" + $line.PadRight($w))
+            } elseif ($now - $lastPrint -gt 10 -or -not $running) { Write-Host $line; $lastPrint = $now }
+            if (-not $running) { break }
+            Start-Sleep -Milliseconds 300
         }
-        $line += (& $Extra)
-        if ($live) {
-            $w = 100; try { $w = [Console]::WindowWidth - 1 } catch { }
-            $room = $w - $line.Length - 1; $cur = [string]$Worker.Current
-            if ($room -gt 12) { if ($cur.Length -gt $room) { $cur = '...' + $cur.Substring($cur.Length - $room + 3) }; $line += ' ' + $cur }
-            if ($line.Length -gt $w) { $line = $line.Substring(0, $w) }
-            Write-Host -NoNewline ("`r" + $line.PadRight($w))
-        } elseif ($now - $lastPrint -gt 10 -or -not $running) { Write-Host $line; $lastPrint = $now }
-        if (-not $running) { break }
-        Start-Sleep -Milliseconds 300
-    }
+    } finally { if ($Worker.Running) { $Worker.Cancel() } }   # Ctrl+C lands here
     if ($live) { Write-Host '' }
     if ($Worker.Fatal) { Die $Worker.Fatal }
 }

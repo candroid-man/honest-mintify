@@ -291,6 +291,10 @@ namespace HonestBackup
         Thread thread;
         public volatile string Current = "";
         public volatile string Fatal;
+        protected volatile bool Stopping;
+        protected virtual void OnCancel() { }
+        // For Ctrl+C: the window can stay open after it, so the work has to be told to stop.
+        public void Cancel() { Stopping = true; OnCancel(); if (thread != null) thread.Join(5000); }
         public bool Running { get { return thread != null && thread.IsAlive; } }
         public void Start()
         {
@@ -346,6 +350,7 @@ namespace HonestBackup
         {
             foreach (Source s in Sources)
             {
+                if (Stopping) return;
                 List<Job> jobs = new List<Job>();
                 Side side;
                 if (Walk(s, "", false, jobs, out side)) { Job j = new Job(); j.Src = s; j.Rel = ""; j.Recurse = true; j.Live = side == Side.Live; Jobs.Add(j); }
@@ -359,6 +364,7 @@ namespace HonestBackup
         bool Walk(Source s, string rel, bool onlyData, List<Job> jobs, out Side side)
         {
             side = Side.Either;
+            if (Stopping) return false;
             string shown = s.Live + rel;
             Current = shown;
             string dir = s.LiveLong + (rel == "" ? "" : rel + "\\");
@@ -482,6 +488,31 @@ namespace HonestBackup
             }
         }
 
+        // Everything put in this job dies with us, so closing the window cannot leave robocopy running.
+        [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr sec, string name);
+        [DllImport("kernel32")] static extern bool SetInformationJobObject(IntPtr job, int cls, IntPtr info, int len);
+        [DllImport("kernel32")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        static IntPtr leash = IntPtr.Zero;
+        static void Leash(Process p)
+        {
+            if (leash == IntPtr.Zero)
+            {
+                leash = CreateJobObjectW(IntPtr.Zero, null);
+                int len = IntPtr.Size == 8 ? 144 : 112;              // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+                IntPtr info = Marshal.AllocHGlobal(len);
+                for (int i = 0; i < len; i++) Marshal.WriteByte(info, i, 0);
+                Marshal.WriteInt32(info, 16, 0x2000);                // LimitFlags = KILL_ON_JOB_CLOSE
+                SetInformationJobObject(leash, 9, info, len);
+                Marshal.FreeHGlobal(info);
+            }
+            AssignProcessToJobObject(leash, p.Handle);
+        }
+
+        protected override void OnCancel()
+        {
+            lock (gate) { if (cur != null) { try { cur.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { } } }
+        }
+
         static string Q(string p) { return "\"" + (p.EndsWith("\\") ? p + "\\" : p) + "\""; }
         static readonly Regex FileLine = new Regex(@"^\s*(\d+)\s+(\S.*?)\s*$");
 
@@ -510,6 +541,7 @@ namespace HonestBackup
 
         void One(Job j, string names, StreamWriter log)
         {
+            if (Stopping) return;
             string src = (j.Live ? j.Src.Live : j.Src.RoboRoot).TrimEnd('\\') + "\\" + j.Rel;
             string dst = DestFiles.TrimEnd('\\') + "\\" + j.Src.Name + (j.Rel == "" ? "" : "\\" + j.Rel);
             // /B       backup mode, reads files the customer locked down
@@ -527,6 +559,8 @@ namespace HonestBackup
             using (Process p = Process.Start(si))
             {
                 lock (gate) cur = p;
+                Leash(p);
+                if (Stopping) OnCancel();
                 string line;
                 while ((line = p.StandardOutput.ReadLine()) != null)
                 {
@@ -591,17 +625,18 @@ namespace HonestBackup
             Exception other = null;
             Thread t = new Thread(delegate()
             {
-                try { foreach (Entry e in Files) HashSource(e, delegate(int n) { Interlocked.Add(ref BytesA, n); }); }
+                try { foreach (Entry e in Files) { if (Stopping) return; HashSource(e, delegate(int n) { Interlocked.Add(ref BytesA, n); }); } }
                 catch (Exception x) { other = x; }
             });
             t.IsBackground = true; t.Start();
-            foreach (Entry e in Files) { Current = e.Rel; HashCopy(e, delegate(int n) { Interlocked.Add(ref BytesB, n); }); }
+            foreach (Entry e in Files) { if (Stopping) return; Current = e.Rel; HashCopy(e, delegate(int n) { Interlocked.Add(ref BytesB, n); }); }
             t.Join();
             if (other != null) throw other;
 
             Repairing = true;
             foreach (Entry e in Files)
             {
+                if (Stopping) return;
                 if (Settle(e)) { Ok++; continue; }
                 Current = e.Rel;
                 if (e.GoneA) { e.Vanished = true; Vanished++; continue; }
