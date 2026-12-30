@@ -1,0 +1,62 @@
+name: Customer rehearsal
+# The whole job, start to finish, on throwaway machines. Takes about an hour.
+# Start it by hand (Actions > Customer rehearsal > Run workflow) after a change to the backup or restore.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  customer-pc:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Back up a made-up customer's PC
+        shell: powershell
+        run: ./windows-backup/tests/simulation/Customer-PC.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: sim, path: sim.tar.gz, retention-days: 1, compression-level: 0, if-no-files-found: ignore }
+  new-windows:
+    needs: customer-pc
+    if: always()
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: sim }
+      - name: Restore on a different Windows
+        shell: powershell
+        run: |
+          python windows-backup/tests/simulation/ship.py unpack sim.tar.gz C:\usb; if ($LASTEXITCODE) { throw 'could not unpack' }; Remove-Item sim.tar.gz
+          ./windows-backup/tests/simulation/New-Windows.ps1 C:\usb
+  new-mint:
+    needs: customer-pc
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: sim }
+      - name: Unpack Linux Mint from its official ISO
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get install -y systemd-container squashfs-tools p7zip-full >/dev/null
+          base=https://mirrors.edge.kernel.org/linuxmint/stable
+          v=$(curl -fsSL $base/ | grep -oE 'href="[0-9.]+/' | tr -dc '0-9.\n' | sort -V | tail -1); echo "Mint $v"
+          iso=linuxmint-$v-cinnamon-64bit.iso
+          sudo mkdir -p /mnt/mint && sudo chown "$USER" /mnt/mint && cd /mnt/mint
+          curl -fsSLO $base/$v/$iso; curl -fsSL $base/$v/sha256sum.txt | grep "$iso" | sha256sum -c -
+          7z e -bso0 -bsp0 $iso casper/filesystem.squashfs; rm $iso
+          sudo unsquashfs -q -n -d root filesystem.squashfs; rm filesystem.squashfs; df -h /mnt /
+      - name: Restore on Linux Mint
+        run: |
+          python3 windows-backup/tests/simulation/ship.py unpack sim.tar.gz usb && rm sim.tar.gz
+          sudo -E env "PATH=$PATH" bash windows-backup/tests/simulation/new-mint.sh usb /mnt/mint/root
+      - if: failure()
+        run: tail -40 /tmp/nspawn.log || true

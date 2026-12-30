@@ -1,0 +1,195 @@
+# End-to-end test on a real Windows machine: builds a fake customer drive with every nasty case we
+# know of, backs it up to an exFAT disk, damages things, restores, and checks. Needs admin rights.
+$ErrorActionPreference = 'Stop'
+$here = Split-Path $PSScriptRoot; $work = 'C:\hbtest'; $drive = "$work\drive"; $bob = "$drive\Users\bob"
+$fails = 0
+function Check([string]$What, [bool]$Ok) { if ($Ok) { Write-Host "PASS  $What" -ForegroundColor Green } else { Write-Host "FAIL  $What" -ForegroundColor Red; $script:fails++ } }
+function Put([string]$Path, [string]$Text = 'data') { [void](New-Item -ItemType Directory -Force (Split-Path $Path)); [IO.File]::WriteAllText($Path, $Text) }
+function New-TestDisk([string]$Letter, [int]$MB, [string]$FS = 'exfat') {
+    "create vdisk file=`"$work\$Letter.vhd`" maximum=$MB type=expandable", "select vdisk file=`"$work\$Letter.vhd`"", 'attach vdisk', 'create partition primary', "format fs=$FS quick label=TEST$Letter", "assign letter=$Letter" |
+        Set-Content "$work\dp.txt" -Encoding Ascii
+    diskpart /s "$work\dp.txt" | Out-Null; if (-not (Test-Path "${Letter}:\")) { throw "test disk $Letter failed" }
+}
+function Run([string[]]$More) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here\Backup.ps1" -Unattended @More | Out-Host
+    $LASTEXITCODE
+}
+
+[void](New-Item -ItemType Directory -Force $work)
+New-TestDisk 'V' 3000; New-TestDisk 'W' 100; New-TestDisk 'N' 3000 'ntfs'
+
+# ---- things that must be saved
+Put "$bob\Documents\letter.txt" 'hello'
+Put "$bob\Documents\empty.txt" ''
+$uni = "$bob\Pictures\Caf$([char]0xE9) $([char]0x65E5)$([char]0x672C) $([char]0xD83D)$([char]0xDE00).jpg"; Put $uni 'picture'
+Put "$bob\Documents\hidden.txt"; (Get-Item "$bob\Documents\hidden.txt").Attributes = 'Hidden,System'
+Put "$bob\Documents\oldoffline.txt"; attrib +o "$bob\Documents\oldoffline.txt"
+$deep = "$bob\Documents"; 1..12 | ForEach-Object { $deep += '\' + ('long folder name {0:00}' -f $_) }; [void](cmd /c mkdir "\\?\$deep"); [IO.File]::WriteAllText("$work\t", 'deep'); cmd /c copy "$work\t" "\\?\$deep\deep.txt" | Out-Null
+$rnd = New-Object byte[] (200MB); (New-Object Random 1).NextBytes($rnd); [IO.File]::WriteAllBytes("$bob\Videos.bin", $rnd)
+1..3000 | ForEach-Object { Put "$bob\Music\lots\$($_ % 50)\$_.txt" "$_" }
+Put "$bob\Private\diary.txt" 'secret'; icacls "$bob\Private" /inheritance:r /grant 'SYSTEM:(OI)(CI)F' | Out-Null
+Put "$drive\OddFolder\customers.dat"
+Put "$drive\Program Files\OldShop\shop.mdb"; Put "$drive\Program Files\OldShop\shop.exe"
+Put "$drive\Windows.old\Users\sam\Documents\old.txt"
+Put "$bob\AppData\Roaming\SomeApp\settings.ini"
+Put "$bob\Documents\open.pst" 'mail'; $lock = [IO.File]::Open("$bob\Documents\open.pst", 'Open', 'ReadWrite', 'None')
+Put "$bob\Documents\efs.txt" 'was encrypted'; cipher /e "$bob\Documents\efs.txt" | Out-Null
+$efs = ((Get-Item "$bob\Documents\efs.txt").Attributes -band [IO.FileAttributes]::Encrypted) -ne 0; Write-Host "EFS available: $efs"
+# ---- things that must not
+Put "$drive\Windows\System32\x.dll"; Put "$drive\pagefile.sys"; Put "$bob\AppData\Local\Temp\junk.tmp"; Put "$bob\AppData\Local\Google\Chrome\User Data\Default\Cache\c1"
+Put "$work\elsewhere\e.txt"; cmd /c mklink /j "$bob\Documents\linked" "$work\elsewhere" | Out-Null
+python "$PSScriptRoot\make-dbs.py" "$bob\AppData"; if ($LASTEXITCODE) { throw 'python failed' }
+# ---- OneDrive
+$od = "$bob\OneDrive"; Put "$od\local.docx" 'kept on this device'; Put "$od\sub\local2.docx" 'also local'
+$cloud = $true
+try { Add-Type -Path "$PSScriptRoot\CloudFiles.cs"; [CloudFiles]::Register($od); [CloudFiles]::KeptLocal("$od\local.docx"); [CloudFiles]::KeptLocal("$od\sub\local2.docx"); [CloudFiles]::Folder("$od\sub"); [CloudFiles]::OnlineOnly($od, 'online.docx', 5000000) }
+catch { $cloud = $false; Write-Host "Cloud Files API not usable here: $($_.Exception.Message)" }
+Check 'real cloud placeholders could be created for this test' $cloud
+if ($cloud) { attrib "$od\*" }
+
+$ux = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+$before = @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-ItemProperty $ux -ErrorAction SilentlyContinue | Out-String), (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'), @(Get-CimInstance Win32_ShadowCopy).Count) -join '|'
+
+# ---- run it
+$code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'Test: Person/1'
+$root = (Get-ChildItem V:\Backups -Directory)[0].FullName; $f = "$root\Files\C"; $b = "$f\Users\bob"
+Write-Host '--- result file'; $res = Get-Content "$root\RESULT - *.txt"; $res | Out-Host
+Write-Host '--- first robocopy lines'; Get-Content "$root\Reports\Copy log.txt" -TotalCount 6 | Out-Host
+$log = Get-Content "$root\Reports\Copy log.txt"
+Write-Host '--- robocopy errors'; $log | Where-Object { $_ -match 'ERROR|0x0000|RETRY|denied|^< exit ([89]|1\d)' } | Select-Object -First 20 | Out-Host
+Check 'log and live counter can read robocopy output' (@($log | Where-Object { $_ -match '^\d+\s+.*lots' }).Count -eq 3000)
+Check 'verdict is READ BEFORE WIPING (exit 2)' ($code -eq 2 -and (Test-Path "$root\RESULT - READ BEFORE WIPING.txt"))
+foreach ($p in 'Documents\letter.txt', 'Documents\empty.txt', 'Documents\hidden.txt', 'Documents\oldoffline.txt', 'Documents\open.pst', 'Documents\efs.txt', 'Private\diary.txt', 'OneDrive\local.docx', 'OneDrive\sub\local2.docx', 'AppData\Roaming\SomeApp\settings.ini') { Check "saved: $p" ([IO.File]::Exists("$b\$p")) }
+Check 'saved: unicode name' ([IO.File]::Exists($uni.Replace($bob, $b)))
+Check 'saved: very long path' ((cmd /c type "\\?\$($deep.Replace($bob, $b))\deep.txt") -eq 'deep')
+Check 'saved: large file' ((Get-FileHash "$b\Videos.bin").Hash -eq (Get-FileHash "$bob\Videos.bin").Hash)
+Check 'saved: 3000 small files' (@(Get-ChildItem "$b\Music" -Recurse -File).Count -eq 3000)
+Check 'saved: unknown folder, shop data, old Windows user' ((Test-Path "$f\OddFolder\customers.dat") -and (Test-Path "$f\Program Files\OldShop\shop.mdb") -and (Test-Path "$f\Windows.old\Users\sam\Documents\old.txt"))
+Check 'open file has its contents' ([IO.File]::ReadAllText("$b\Documents\open.pst") -eq 'mail')
+Check 'EFS copy is readable and not encrypted' ([IO.File]::ReadAllText("$b\Documents\efs.txt") -eq 'was encrypted' -and -not ((Get-Item "$b\Documents\efs.txt").Attributes -band [IO.FileAttributes]::Encrypted))
+foreach ($p in "$f\Windows", "$f\pagefile.sys", "$f\Program Files\OldShop\shop.exe", "$b\AppData\Local\Temp", "$b\AppData\Local\Google\Chrome\User Data\Default\Cache", "$b\Documents\linked", "$b\OneDrive\online.docx") { Check "left out: $($p.Replace($root, ''))" (-not (Test-Path $p)) }
+if ($cloud) {
+    Check 'online-only file reported' ((Get-Content "$root\Reports\Cloud-only files.csv" -Raw) -like '*online.docx*')
+    Check 'online-only file was not downloaded' ((Get-Item "$od\online.docx").Attributes -band [IO.FileAttributes]::Offline)
+}
+Check 'link reported' (($res -join "`n") -like '*Documents\linked*')
+Check 'unsaved passwords reported with the right count' (($res -join "`n") -like '*PASSWORDS NOT SAVED: bob / Chrome / Default, 2 in the browser*')
+$html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Chrome*.html")[0].FullName)
+Check 'Chrome bookmarks converted' ($html -match '>Caf(&#233;|\xE9) &amp; &lt;Shop&gt;<' -and ([regex]::Matches($html, '<A HREF')).Count -eq 2)
+$html = [IO.File]::ReadAllText((Get-ChildItem "$root\Browsers\*Firefox*.html")[0].FullName)
+Check 'Firefox bookmarks converted' (([regex]::Matches($html, 'fox\.example')).Count -eq 1 -and $html -like '*Bookmarks Toolbar*')
+Check 'Firefox passwords counted as saved' ((Import-Csv "$root\Reports\Browsers.csv" | Where-Object Browser -eq Firefox).'Passwords saved' -like 'yes*')
+Write-Host '--- apps'; Import-Csv "$root\Reports\Apps.csv" | Format-Table Name, Kind, 'On Linux Mint' | Out-String -Width 160 | Out-Host
+Check 'apps listed' (@(Import-Csv "$root\Reports\Apps.csv").Count -gt 0)
+$after = @((powercfg /getactivescheme), (powercfg /list | Out-String), (Get-ItemProperty $ux -ErrorAction SilentlyContinue | Out-String), (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'), @(Get-CimInstance Win32_ShadowCopy).Count) -join '|'
+Check 'power, update and snapshot settings are back as they were' ($before -eq $after -and -not (Test-Path "$env:ProgramData\HonestBackup"))
+if ($before -ne $after) { Write-Host $before; Write-Host '----'; Write-Host $after }
+
+# ---- an NTFS drive can hold encryption and cloud markers, so make sure none reach the backup
+$code = Run '-Destination', 'N:\Backups', '-SourceRoot', $drive, '-Customer', 'Ntfs'
+$n = (Get-ChildItem N:\Backups -Directory)[0].FullName
+$tied = @(Get-ChildItem "$n\Files" -Recurse -Force | Where-Object { $_.Attributes -band ([IO.FileAttributes]::Encrypted -bor [IO.FileAttributes]::ReparsePoint) })
+Check 'NTFS backup holds only plain files' ($code -eq 2 -and -not $tied -and [IO.File]::ReadAllText("$n\Files\C\Users\bob\OneDrive\local.docx") -eq 'kept on this device')
+Write-Host ((Get-Content "$n\RESULT - *.txt") -like 'Copied again*'); $tied | ForEach-Object { Write-Host $_.FullName $_.Attributes }
+
+# ---- robocopy alone should have done nearly all the work
+$again = [int](($res | Where-Object { $_ -like 'Copied again*' }) -replace '\D', '')
+# The two that are left to the second pass on purpose: the EFS file and the one with an old offline flag.
+Check "robocopy copied everything else, synced OneDrive files included (second pass: $again)" ($again -eq 2)
+Check 'robocopy hit no errors' (-not ($log | Where-Object { $_ -match '^< exit ([89]|1\d)' }))
+
+# ---- verifier must notice damage, repair it, and refuse when it cannot
+. "$here\lib\Common.ps1"; . "$here\lib\Protect.ps1"; Import-Core
+function New-Entry($s, $rel) { $e = New-Object HonestBackup.Entry; $e.Src = $s; $e.Rel = "C\$rel"; $e }
+$s = New-Object HonestBackup.Source; $s.Name = 'C'; $s.Live = "$drive\"
+[IO.File]::WriteAllText("$b\Documents\letter.txt", 'hellO'); Remove-Item "$f\OddFolder\customers.dat"
+$v = New-Object HonestBackup.Verifier; $v.DestFiles = "$root\Files"; $v.Files = New-Object 'Collections.Generic.List[HonestBackup.Entry]'
+foreach ($r in 'Users\bob\Documents\letter.txt', 'OddFolder\customers.dat', 'Users\bob\Documents\open.pst', 'Users\bob\nope.txt', 'Users\bob\Documents\empty.txt') { $v.Files.Add((New-Entry $s $r)) }
+Watch-Worker $v 0 { 0 } { 'verify' }
+Check 'damaged and missing copies are detected and repaired' ($v.Recopied -eq 2 -and [IO.File]::ReadAllText("$b\Documents\letter.txt") -ceq 'hello' -and (Test-Path "$f\OddFolder\customers.dat"))
+Check 'unreadable original is reported as a problem' ($v.Bad -eq 1 -and $v.Files[2].Error)
+Check 'deleted original is reported' ($v.Vanished -eq 1)
+
+# ---- Wi-Fi. Test machines have no Wi-Fi, so netsh is replaced by a stand-in that exports and records profiles.
+. "$here\lib\Wifi.ps1"
+function New-WifiXml([string]$Name, [string]$Auth, [string]$Extra, [string]$Mode = 'auto') {
+    $hex = -join ([Text.Encoding]::UTF8.GetBytes($Name) | ForEach-Object { $_.ToString('X2') })
+    "<?xml version=`"1.0`"?><WLANProfile xmlns=`"http://www.microsoft.com/networking/WLAN/profile/v1`"><name>$([Security.SecurityElement]::Escape($Name))</name><SSIDConfig><SSID><hex>$hex</hex><name>$([Security.SecurityElement]::Escape($Name))</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>$Mode</connectionMode><MSM><security><authEncryption><authentication>$Auth</authentication><encryption>$(if ($Auth -eq 'open') { 'none' } else { 'AES' })</encryption><useOneX>$(if ($Auth -eq 'WPA2') { 'true' } else { 'false' })</useOneX></authEncryption>$Extra</security></MSM></WLANProfile>"
+}
+$key = '<sharedKey><keyType>passPhrase</keyType><protected>{0}</protected><keyMaterial>pass &amp; word 1</keyMaterial></sharedKey>'
+$script:nets = [ordered]@{ 'Wi-Fi-Home & Garden' = (New-WifiXml 'Home & Garden' 'WPA2PSK' ($key -f 'false')); 'Wi-Fi-Cafe' = (New-WifiXml 'Cafe' 'open' '' 'manual')
+    'Wi-Fi-Office' = (New-WifiXml 'Office' 'WPA2' ''); 'Wi-Fi-Locked' = (New-WifiXml 'Locked' 'WPA2PSK' ($key -f 'true')); 'Wi-Fi 2-Home & Garden' = (New-WifiXml 'Home & Garden' 'WPA2PSK' ($key -f 'false')) }
+$script:added = @()
+function netsh {
+    if ($args[1] -eq 'export') { $d = $args[3] -replace '^folder='; foreach ($k in $nets.Keys) { [IO.File]::WriteAllText("$d\$k.xml", $nets[$k]) }; $global:LASTEXITCODE = 0 }
+    elseif ($args[4] -eq 'user=all' -and $args[3] -like '*Cafe*') { $global:LASTEXITCODE = 1 }
+    else { $script:added += ($args[3..4] -join ' '); $global:LASTEXITCODE = 0 }
+}
+Put "$work\store\{x}\1.xml" (New-WifiXml 'Forgotten' 'WPA2PSK' ($key -f 'true'))
+$w = Export-Wifi "$root\Wi-Fi" "$work\store"
+Check 'Wi-Fi: only networks that can reconnect are kept' (($w.Saved -join ',') -eq 'Home & Garden,Cafe' -and @(Get-ChildItem "$root\Wi-Fi").Count -eq 2)
+Check 'Wi-Fi: every other network is named' ($w.Missed.Count -eq 3 -and ($w.Missed -join '|') -like '*Office: work*Locked: *Forgotten: the export failed*')
+$w = Import-Wifi "$root\Wi-Fi"
+Check 'Wi-Fi: restore adds them, for one user when all users is refused' ($w.Added.Count -eq 2 -and -not $w.Failed -and $added.Count -eq 2 -and ($added -join '|') -like '*Cafe.xml user=current*' -and ($added -join '|') -like '*Garden.xml user=all*')
+Remove-Item function:netsh
+Copy-Item "$root\Wi-Fi" "$work\wifi-keep" -Recurse
+
+# ---- crash cleanup: protection left on by a killed run is undone by the next one
+[void](Start-Protection); [HonestBackup.KeepAwake]::Stop()
+Check 'protection switches plan and pauses updates' ((powercfg /getactivescheme) -like '*Honest Backup*' -and (Get-ItemProperty $ux).PauseUpdatesExpiryTime)
+
+# ---- resume
+Get-ChildItem "$root\RESULT*" | Remove-Item; Set-Content "$root\RESULT - NOT FINISHED.txt" 'x'; Remove-Item "$b\Videos.bin"
+$code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'Test'
+Check 'interrupted backup resumes in the same folder' ($code -eq 2 -and @(Get-ChildItem V:\Backups -Directory).Count -eq 1 -and (Test-Path "$b\Videos.bin"))
+Check 'left-over settings were cleaned up' ((powercfg /getactivescheme) -notlike '*Honest Backup*' -and -not (Test-Path "$env:ProgramData\HonestBackup"))
+
+# ---- worst half-copied file: right size and date, so robocopy skips it, but the end was never written
+$v1 = "$b\Videos.bin"; $when = (Get-Item $v1).LastWriteTimeUtc
+$fs = [IO.File]::OpenWrite($v1); $fs.Position = 150MB; $zero = New-Object byte[] (50MB); $fs.Write($zero, 0, $zero.Length); $fs.Close(); (Get-Item $v1).LastWriteTimeUtc = $when
+Get-ChildItem "$root\RESULT*" | Remove-Item; Set-Content "$root\RESULT - NOT FINISHED.txt" 'x'
+$code = Run '-Destination', 'V:\Backups', '-SourceRoot', $drive, '-Customer', 'Test'
+Check 'half-copied file that looks complete is caught and replaced' ($code -eq 2 -and (Get-FileHash $v1).Hash -eq (Get-FileHash "$bob\Videos.bin").Hash)
+
+# ---- kill the whole program in the middle of copying, as closing the window or Task Manager would
+Remove-Item N:\Backups -Recurse -Force
+$p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Unattended -Destination N:\Backups -SourceRoot $drive -Customer Killed"
+$t0 = Get-Date; while (-not (Get-Process robocopy -ErrorAction SilentlyContinue) -and ((Get-Date) - $t0).TotalSeconds -lt 180) { Start-Sleep -Milliseconds 20 }
+$seen = [bool](Get-Process robocopy -ErrorAction SilentlyContinue); $p.Kill(); $p.WaitForExit(); Start-Sleep 2
+$k = (Get-ChildItem N:\Backups -Directory)[0].FullName
+Check 'killed run: copying had started, and robocopy stopped with it' ($seen -and -not (Get-Process robocopy -ErrorAction SilentlyContinue))
+Check 'killed run: folder is marked not finished' ((Test-Path "$k\RESULT - NOT FINISHED.txt") -and @(Get-ChildItem "$k\RESULT*").Count -eq 1)
+$code = Run '-Destination', 'N:\Backups', '-SourceRoot', $drive, '-Customer', 'Killed'
+Check 'killed run: next run finishes it in the same folder and cleans up' ($code -eq 2 -and @(Get-ChildItem N:\Backups -Directory).Count -eq 1 -and -not (Test-Path "$k\RESULT - NOT FINISHED.txt") -and (powercfg /getactivescheme) -notlike '*Honest Backup*' -and -not (Test-Path "$env:ProgramData\HonestBackup"))
+
+# ---- Ctrl+C: the worker is told to stop and robocopy goes with it
+$s2 = New-Object HonestBackup.Source; $s2.Name = 'C'; $s2.Live = "$drive\"; $s2.RoboRoot = "$drive\"
+$c = New-Object HonestBackup.Copier; $c.Jobs = New-Object 'Collections.Generic.List[HonestBackup.Job]'; $c.DestFiles = "$work\cancel"; $c.LogPath = "$work\cancel.log"; [void](New-Item -ItemType Directory $c.DestFiles)
+1..200 | ForEach-Object { $j = New-Object HonestBackup.Job; $j.Src = $s2; $j.Rel = 'Users\bob\Music'; $j.Recurse = $true; $c.Jobs.Add($j) }
+$c.Start(); while (-not (Get-Process robocopy -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 20 }; $c.Cancel(); Start-Sleep 1
+Check 'cancel stops the copy at once' (-not $c.Running -and $c.JobsDone -lt 200 -and -not (Get-Process robocopy -ErrorAction SilentlyContinue))
+
+# ---- the whole real C: drive onto a disk that is far too small: scans everything, copies nothing
+$code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
+Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))
+
+# ---- restore to Windows
+$lock.Close(); $t = "$work\newuser"; $o = "$t\Desktop\OLD FILES"
+function Restore([string[]]$More) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t @More | Out-Host; $LASTEXITCODE }
+$code = Restore
+Check 'restore puts everything in OLD FILES on the desktop' ($code -eq 0 -and @(Get-ChildItem $t).Count -eq 1 -and (Test-Path "$o\OneDrive\local.docx") -and (Test-Path "$o\Pictures") -and (Test-Path "$o\Videos.bin") -and -not (Test-Path "$o\AppData") -and -not (Test-Path "$o\RESTORE NOT FINISHED.txt"))
+Put "$o\Documents\letter.txt" 'edited by the customer'
+$code = Restore
+Check 'restoring again never overwrites, and says so' ($code -eq 1 -and [IO.File]::ReadAllText("$o\Documents\letter.txt") -like 'edited*' -and @(Get-Content "$o\Restore problems.txt").Count -eq 1)
+Put "$o\Documents\letter.txt" 'he'; Put "$o\RESTORE NOT FINISHED.txt"
+$code = Restore
+Check 'half-copied file from a cut-off restore is replaced' ($code -eq 0 -and [IO.File]::ReadAllText("$o\Documents\letter.txt") -eq 'hello')
+$t = "$work\newuser2"
+$code = Restore '-Desktop', "$t\OneDrive\Desktop"
+Check 'desktop synced by OneDrive gets only a shortcut' ($code -eq 0 -and (Test-Path "$t\OLD FILES\Documents\letter.txt") -and @(Get-ChildItem "$t\OneDrive" -Recurse -File).Count -eq 1 -and (Test-Path "$t\OneDrive\Desktop\OLD FILES.lnk"))
+
+# hand the backup to the Linux job, with the Wi-Fi files the later runs replaced
+[void](New-Item -ItemType Directory -Force "$root\Wi-Fi"); Copy-Item "$work\wifi-keep\*" "$root\Wi-Fi" -Force
+7z a -mx1 -bso0 -bsp0 "$env:GITHUB_WORKSPACE\backup.7z" $root; Check 'backup packed for the Linux test' ($LASTEXITCODE -eq 0)
+if ($cloud) { [CloudFiles]::Unregister($od) }
+Write-Host "`n$fails failed"; exit [int]($fails -gt 0)
