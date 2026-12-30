@@ -173,6 +173,26 @@ Check 'cancel stops the copy at once' (-not $c.Running -and $c.JobsDone -lt 200 
 $code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
 Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))
 
+# ---- the drive list: measured first, and a drive that cannot hold the backup cannot be picked
+New-TestDisk 'X' 6000 'fat32'; New-TestDisk 'S' 1500
+$big = "$work\big"; Put "$big\Users\ann\Videos\note.txt"
+$fs = [IO.File]::Create("$big\Users\ann\Videos\film.mp4"); fsutil sparse setflag "$big\Users\ann\Videos\film.mp4" | Out-Null; $fs.SetLength(4GB); $fs.Close()
+@('q', '', 'q', '', 'q', '', 'q') | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -SourceRoot $big < $work\q.txt > $work\q.out 2>&1"
+$q = Get-Content "$work\q.out"; $q | Out-Host; $all = $q -join "`n"
+Check 'data is measured before the drive list' ($all.IndexOf('files to save') -gt 0 -and $all.IndexOf('files to save') -lt $all.IndexOf('== Where to save it'))
+Check 'too small drive is refused with the shortfall' ([bool]($q -match '^   -  S: .*too small.* short'))
+Check 'FAT32 drive is refused for a 4 GB file' ([bool]($q -match '^   -  X: .*FAT32, which cannot hold'))
+Check 'quitting there copies nothing' ($all -like '*Nothing was copied*' -and -not (Test-Path S:\Backups) -and -not (Test-Path X:\Backups))
+$code = Run '-Destination', 'X:\Backups', '-SourceRoot', $big
+Check 'FAT32 given by hand is refused too' ($code -eq 1 -and -not (Test-Path X:\Backups))
+$small = "$work\small"; Put "$small\Users\ann\Documents\note.txt" 'hi'
+@('99', '', '1', 'Ann') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -SourceRoot $small < $work\q.txt > $work\q.out 2>&1"
+Get-Content "$work\q.out" | Out-Host
+$done = @(Get-Volume | Where-Object DriveLetter | ForEach-Object { Get-ChildItem "$($_.DriveLetter):\Backups\Ann_*\Files\C\Users\ann\Documents\note.txt" -ErrorAction SilentlyContinue })
+Check 'picking from the list works, and a wrong number just asks again' ($done.Count -eq 1)
+
 # ---- restore to Windows
 $lock.Close(); $t = "$work\newuser"; $o = "$t\Desktop\OLD FILES"
 function Restore([string[]]$More) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Restore tools\Restore-Windows.ps1" -Unattended -User bob -TargetProfile $t @More | Out-Host; $LASTEXITCODE }

@@ -8,7 +8,7 @@ function Die     ([string]$t) { throw "STOP: $t" }
 
 function Ask([string]$Question, [bool]$Default) {
     if ($Unattended) { return $Default }
-    $hint = if ($Default) { '[Y/n]' } else { '[y/N]' }
+    $hint = "(type y or n, then Enter. Enter alone = $(if ($Default) { 'yes' } else { 'no' }))"
     while ($true) {
         $a = (Read-Host "   ? $Question $hint").Trim()
         if ($a -eq '') { return $Default }
@@ -22,7 +22,8 @@ function Pick([string]$Question, [object[]]$Items, [scriptblock]$Label) {
     if ($Unattended) { return $Items[0] }
     while ($true) {
         $n = 0
-        if ([int]::TryParse((Read-Host "   ? $Question [1-$($Items.Count)]"), [ref]$n) -and $n -ge 1 -and $n -le $Items.Count) { return $Items[$n - 1] }
+        if ([int]::TryParse((Read-Host "   ? $Question Type a number from the list, then press Enter"), [ref]$n) -and $n -ge 1 -and $n -le $Items.Count) { return $Items[$n - 1] }
+        Say "   Please type a number from 1 to $($Items.Count)." Yellow
     }
 }
 

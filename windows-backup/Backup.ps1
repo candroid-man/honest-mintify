@@ -33,53 +33,55 @@ function Get-Drives {
     }
 }
 
+function Get-Unfinished([string]$Folder) {
+    Get-ChildItem -LiteralPath $Folder -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) } | ForEach-Object { $_.FullName }
+}
+
+# Can this drive hold what the scan found? $Resume is an unfinished backup on it, whose files need no extra room.
+function Test-Fit($Drive, [string]$Resume) {
+    $r = [pscustomobject]@{ Ok = $false; Short = $false; Need = 0; Text = '' }
+    if (-not $Drive.FS) { $r.Text = 'is locked or not formatted'; return $r }
+    $cluster = [math]::Max([long]4096, [long](Get-CimInstance Win32_Volume -Filter "DriveLetter='$($Drive.Letter)'").BlockSize)
+    $free = (New-Object IO.DriveInfo $Drive.Letter).AvailableFreeSpace
+    $r.Need = [long]($scan.Needed($cluster) * 1.02) + 1GB     # 2% and 1 GB to spare
+    if ($Resume) { $r.Need -= [HonestBackup.Util]::AlreadyCopied($scan.Files, (Join-Path $Resume 'Files'), $cluster) }
+    if ($Drive.FS -like 'FAT*' -and $scan.LargestFile -ge 4GB - 1) { $r.Text = "is $($Drive.FS), which cannot hold files of 4 GB or more, and this PC has one of $(Size $scan.LargestFile). Reformat it as exFAT (this erases it)" }
+    elseif ($r.Need -gt $free) { $r.Short = $true; $r.Text = "is too small: the backup needs $(Size $r.Need), so it is $(Size ($r.Need - $free)) short" }
+    else { $r.Ok = $true; $r.Text = "it fits, needs $(Size ([math]::Max([long]0, $r.Need))) of $(Size $free) free$(if ($Resume) { ' (continuing an unfinished backup)' })" }
+    $r
+}
+
+function Show-Biggest {
+    Say '   Biggest folders on this PC:'
+    foreach ($x in [HonestBackup.Util]::Largest($scan.Files, 4, 12)) { Say ('     {0,10}  {1}' -f (Size $x.Value), $x.Key) }
+    if (-not $SkipGames) { Say '   Game installs can be left out with -SkipGames.' }
+}
+
 try {
     Assert-Admin
     Say "`n  Honest Repair - pre-wipe backup $Version`n" Cyan
     try { Import-Core } catch { Die "The copy engine could not start: $($_.Exception.Message)" }
     Stop-Protection     # cleans up after a run that was cut short
 
-    # ---------------------------------------------------------------- choose drives
-    Section 'Drives'
-    $drives = @(Get-Drives); $sys = $drives | Where-Object Letter -eq $SysDrive
+    # ---------------------------------------------------------------- what to save
+    $drives = @(Get-Drives); $sys = $drives | Where-Object Letter -eq $SysDrive; $here = $PSScriptRoot.Substring(0, 2); $target = $null
     if ($Destination) {
         $Destination = [IO.Path]::GetFullPath($Destination)
         $target = $drives | Where-Object Letter -eq $Destination.Substring(0, 2)
         if (-not $target) { Die "$Destination is not on a local or USB drive." }
-    } else {
-        $choices = @($drives | Where-Object { $_.Disk -ne $sys.Disk -and $_.Size -gt 1GB })
-        if (-not $choices) { Die 'No other drive found. Plug in the USB or customer drive and start again.' }
-        $here = $PSScriptRoot.Substring(0, 2)
-        $choices = @($choices | Sort-Object { $_.Letter -ne $here }, Letter)
-        $target = Pick 'Save the backup to' $choices { param($d) "$($d.Letter) $($d.Label)  $(Size $d.Free) free of $(Size $d.Size)  $($d.FS)  $($d.Model)$(if ($d.Letter -eq $here) { '  (this USB)' })" }
-        $Destination = "$($target.Letter)\Backups"
+        if ($target.Disk -eq $sys.Disk -and -not $SourceRoot) { Die "$($target.Letter) is on the same physical disk as Windows. Wiping would destroy the backup." }
+        if (-not $target.FS) { Die "$($target.Letter) is locked or not formatted." }
     }
-    if ($target.Disk -eq $sys.Disk -and -not $SourceRoot) { Die "$($target.Letter) is on the same physical disk as Windows. Wiping would destroy the backup." }
-    if (-not $target.FS) { Die "$($target.Letter) is locked or not formatted." }
-
-    $roots = @()
+    $roots = @(); $declined = @()
     if ($SourceRoot) { $roots += @{ Name = 'C'; Live = $SourceRoot.TrimEnd('\') + '\'; Drive = $SourceRoot.Substring(0, 2) } }
     else {
         $roots += @{ Name = $SysDrive[0]; Live = "$SysDrive\"; Drive = $SysDrive }
         foreach ($d in $drives | Where-Object { $_.Letter -ne $SysDrive -and $_.Disk -ne $target.Disk -and $_.Bus -ne 'USB' -and $_.FS }) {
-            if (Ask "Also back up $($d.Letter) $($d.Label) ($(Size ($d.Size - $d.Free)) used)?" $true) { $roots += @{ Name = $d.Letter[0]; Live = "$($d.Letter)\"; Drive = $d.Letter } }
-            else { [void]$Notes.Add("Drive $($d.Letter) $($d.Label) was NOT backed up (your choice). Do not wipe it.") }
-        }
-        foreach ($p in Get-Partition | Where-Object { -not $_.DriveLetter -and $_.Type -eq 'Basic' -and $_.DiskNumber -ne $target.Disk -and $_.Size -gt 2GB }) {
-            [void]$Notes.Add("Disk $($p.DiskNumber) has a $(Size $p.Size) partition without a drive letter. It was NOT backed up; look inside before wiping.")
+            if (Ask "This PC also has drive $($d.Letter) $($d.Label) ($(Size ($d.Size - $d.Free)) used). Back it up too?" $true) { $roots += @{ Name = $d.Letter[0]; Live = "$($d.Letter)\"; Drive = $d.Letter } }
+            else { $declined += $d }
         }
     }
-
-    $resume = $null
-    foreach ($o in @(Get-ChildItem -LiteralPath $Destination -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) })) {
-        if (Ask "Continue the unfinished backup '$($o.Name)'?" $true) { $resume = $o.FullName; break }
-    }
-    if (-not $resume) {
-        if (-not $Customer) { $Customer = if ($Unattended) { 'Customer' } else { Read-Host '   ? Customer name or ticket number' } }
-        $Customer = SafeName $Customer; if (-not $Customer) { $Customer = 'Customer' }
-    } else { $Customer = (Split-Path $resume -Leaf) -replace "_$([regex]::Escape($env:COMPUTERNAME))_.*$" }
-    $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}' -f $Customer, $env:COMPUTERNAME, (Get-Date)) }
-    $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'
 
     # ---------------------------------------------------------------- health checks
     Section 'Checking this PC'
@@ -90,10 +92,6 @@ try {
             if (-not (Ask 'A long copy can finish off a dying drive; cloning it first is safer. Carry on anyway?' $false)) { Die 'Stopped so the drive can be cloned first.' }
         }
     }
-    foreach ($e in Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue) {
-        if ($e.ProtectionStatus -eq 2 -and $e.DriveLetter -ne $target.Letter) { [void]$Problems.Add("Drive $($e.DriveLetter) is locked by BitLocker and could not be read.") }
-        if ($e.ProtectionStatus -eq 1 -and $e.DriveLetter -eq $target.Letter) { [void]$Notes.Add("The backup drive uses BitLocker. Linux Mint will ask for its password or recovery key.") }
-    }
     if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -and
         -not (Ask 'Windows is waiting to restart for an update. Restarting first is safest. Carry on without restarting?' $true)) { Die 'Restart the PC, then run this again.' }
     while (-not $Unattended -and @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Where-Object BatteryStatus -eq 1)) {
@@ -103,9 +101,8 @@ try {
     Good 'Sleep, lid close and Windows Update are on hold until this finishes.'
 
     # ---------------------------------------------------------------- snapshot and scan
-    Section 'Finding every file'
+    Section 'Measuring what is on this PC'
     $scan = New-Object HonestBackup.Scanner
-    $scan.ClusterSize = [math]::Max(4096, [long](Get-CimInstance Win32_Volume -Filter "DriveLetter='$($target.Letter)'").BlockSize)
     foreach ($r in $roots) {
         $s = New-Object HonestBackup.Source; $s.Name = [string]$r.Name; $s.Live = $r.Live; $s.RoboRoot = $r.Live
         $snap = New-Snapshot $r.Drive $guard
@@ -139,21 +136,68 @@ try {
         }
     }
 
-    # ---------------------------------------------------------------- will it fit?
-    Section 'Checking space'
-    $free = (New-Object IO.DriveInfo $target.Letter).AvailableFreeSpace
-    # Whole clusters per file (this matters a lot on big exFAT drives), plus 2% and 1 GB to spare.
-    $need = [long]($scan.NeededBytes * 1.02) + 1GB
-    $had = 0
-    if ($resume) { $had = [HonestBackup.Util]::AlreadyCopied($scan.Files, $FilesDir, 1); $need -= [HonestBackup.Util]::AlreadyCopied($scan.Files, $FilesDir, $scan.ClusterSize) }
-    Say "   Needs $(Size $need), $($target.Letter) has $(Size $free) free."
-    if ($need -gt $free) {
-        Say '   Biggest folders:'
-        foreach ($x in [HonestBackup.Util]::Largest($scan.Files, 4, 12)) { Say ('     {0,10}  {1}' -f (Size $x.Value), $x.Key) }
-        Die "Not enough space: $(Size ($need - $free)) short. Nothing was copied. Use a bigger drive$(if (-not $SkipGames) { ', or leave out game installs with -SkipGames' })."
+    # ---------------------------------------------------------------- where to, and does it fit?
+    Section 'Where to save it'
+    $sourceDisks = @($drives | Where-Object { $_.Letter -in @($roots | ForEach-Object { $_.Drive }) } | ForEach-Object { $_.Disk })
+    $shownBig = $false
+    while ($true) {
+        $picked = $target
+        if (-not $picked) {
+            # Every drive is measured against the files just found, so one that is too small can never be picked.
+            $choices = @(Get-Drives | Where-Object { $_.Disk -ne $sys.Disk -and $_.Disk -notin $sourceDisks -and $_.Size -gt 1GB } | Sort-Object { $_.Letter -ne $here }, Letter)
+            $good = @()
+            foreach ($d in $choices) {
+                $unfinished = @(Get-Unfinished "$($d.Letter)\Backups")
+                $fit = @(@($null) + $unfinished | ForEach-Object { Test-Fit $d $_ } | Sort-Object { -not $_.Ok }, Need)[0]
+                $name = "$($d.Letter) $($d.Label)  $($d.Model)$(if ($d.Letter -eq $here) { ' (this USB)' })  $(Size $d.Free) free"
+                if ($fit.Ok) { $good += $d; Write-Host "   $($good.Count)) $name" -NoNewline; Write-Host "  - $($fit.Text)" -ForegroundColor Green }
+                else { Write-Host "   -  $name" -NoNewline -ForegroundColor DarkGray; Write-Host "  - $($fit.Text)" -ForegroundColor Yellow }
+            }
+            if ($good) {
+                if ($Unattended) { $picked = $good[0] }
+                else {
+                    $a = (Read-Host "   ? Type $(if ($good.Count -eq 1) { '1' } else { "a number from 1 to $($good.Count)" }) and press Enter to save there (r = look for drives again, q = quit)").Trim()
+                    $n = 0
+                    if ($a -eq 'q') { Die 'You chose to quit. Nothing was copied.' }
+                    if ([int]::TryParse($a, [ref]$n) -and $n -ge 1 -and $n -le $good.Count) { $picked = $good[$n - 1] } else { continue }
+                }
+            } else {
+                Warn $(if ($choices) { 'None of these drives can hold this backup.' } else { 'No USB or other drive found to save to. A drive you chose to back up cannot also hold the backup.' })
+                if ($choices -and -not $shownBig) { Show-Biggest; $shownBig = $true }
+                if ($Unattended) { Die 'No drive to save to. Nothing was copied.' }
+                if ((Read-Host '   ? Plug in another drive, then press Enter to look again (q = quit)').Trim() -eq 'q') { Die 'You chose to quit. Nothing was copied.' }
+                continue
+            }
+        }
+        $folder = if ($Destination) { $Destination } else { "$($picked.Letter)\Backups" }
+        $resume = $null
+        foreach ($o in @(Get-Unfinished $folder)) { if (Ask "Continue the unfinished backup '$(Split-Path $o -Leaf)'?" $true) { $resume = $o; break } }
+        $fit = Test-Fit $picked $resume
+        if ($fit.Ok) { break }
+        if ($target -or $Unattended) { if ($fit.Short) { Show-Biggest }; Die "$($picked.Letter) $($fit.Text). Nothing was copied." }
+        Warn "$($picked.Letter) $($fit.Text)."
     }
-    if ($target.FS -eq 'FAT32' -and $scan.LargestFile -ge 4GB - 1) { Die 'The backup drive is FAT32, which cannot hold files over 4 GB, and this PC has some. Reformat it as exFAT or NTFS.' }
-    Good 'It fits.'
+    $target = $picked; $Destination = $folder
+    $had = if ($resume) { [HonestBackup.Util]::AlreadyCopied($scan.Files, (Join-Path $resume 'Files'), 1) } else { 0 }
+    Good "Saving to $($target.Letter) $($target.Label): $($fit.Text)."
+
+    if (-not $resume) {
+        if (-not $Customer) { $Customer = if ($Unattended) { 'Customer' } else { Read-Host '   ? Type the customer name or ticket number, then press Enter' } }
+        $Customer = SafeName $Customer; if (-not $Customer) { $Customer = 'Customer' }
+    } else { $Customer = (Split-Path $resume -Leaf) -replace "_$([regex]::Escape($env:COMPUTERNAME))_.*$" }
+    $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}' -f $Customer, $env:COMPUTERNAME, (Get-Date)) }
+    $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'
+
+    foreach ($d in $declined | Where-Object Disk -ne $target.Disk) { [void]$Notes.Add("Drive $($d.Letter) $($d.Label) was NOT backed up (your choice). Do not wipe it.") }
+    if (-not $SourceRoot) {
+        foreach ($p in Get-Partition | Where-Object { -not $_.DriveLetter -and $_.Type -eq 'Basic' -and $_.DiskNumber -ne $target.Disk -and $_.Size -gt 2GB }) {
+            [void]$Notes.Add("Disk $($p.DiskNumber) has a $(Size $p.Size) partition without a drive letter. It was NOT backed up; look inside before wiping.")
+        }
+    }
+    foreach ($e in Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue) {
+        if ($e.ProtectionStatus -eq 2 -and $e.DriveLetter -ne $target.Letter) { [void]$Problems.Add("Drive $($e.DriveLetter) is locked by BitLocker and could not be read.") }
+        if ($e.ProtectionStatus -eq 1 -and $e.DriveLetter -eq $target.Letter) { [void]$Notes.Add("The backup drive uses BitLocker. Linux Mint will ask for its password or recovery key.") }
+    }
 
     # ---------------------------------------------------------------- reports and browsers
     foreach ($d in $FilesDir, $Reports, $BrowserDir) { [void](New-Item -ItemType Directory -Force $d) }

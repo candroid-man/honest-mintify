@@ -314,7 +314,15 @@ namespace HonestBackup
         public List<Skip> Skipped = new List<Skip>();   // left out on purpose
         public List<Skip> Links = new List<Skip>();     // shortcuts to other folders, made by hand
         public List<Skip> Problems = new List<Skip>();  // could not be read: blocks "safe to wipe"
-        public long ClusterSize = 4096, Bytes, NeededBytes, LargestFile, Count;
+        public long Bytes, LargestFile, Count, Folders;
+
+        // Room this takes on a drive: every file fills whole clusters, and a big exFAT drive has big ones.
+        public long Needed(long cluster)
+        {
+            long sum = Folders * cluster;
+            foreach (Entry e in Files) sum += (e.Size + cluster - 1) / cluster * cluster;
+            return sum;
+        }
 
         List<Regex> skipDirs = new List<Regex>(), dataOnly = new List<Regex>(), keepDirs = new List<Regex>(), skipFiles = new List<Regex>();
         HashSet<string> dataExt = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -422,7 +430,6 @@ namespace HonestBackup
                         Entry en = new Entry(); en.Src = s; en.Size = size; en.Rel = s.Name + "\\" + r;
                         Files.Add(en);
                         Count++; Bytes += size;
-                        NeededBytes += (size + ClusterSize - 1) / ClusterSize * ClusterSize;
                         if (size > LargestFile) LargestFile = size;
                     } while (Native.FindNextFileW(h, d));
                     int e2 = Marshal.GetLastWin32Error();
@@ -432,7 +439,7 @@ namespace HonestBackup
             }
             finally { Marshal.FreeHGlobal(d); }
 
-            NeededBytes += ClusterSize;
+            Folders++;
             bool ownClean = clean, live = side == Side.Live;
             List<Job> below = new List<Job>();
             foreach (string sub in subs)

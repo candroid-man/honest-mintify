@@ -11,12 +11,12 @@ die()     { printf '%s!! %s%s\n' "$RE" "$1" "$R" >&2; exit 1; }
 warn()    { printf '%s!! %s%s\n' "$YE" "$1" "$R"; }
 good()    { printf '%sOK %s%s\n' "$GR" "$1" "$R"; }
 section() { printf '\n%s━━ %s%s\n' "$CY$B" "$1" "$R"; }
-ask()     { local a; read -rp "$YE? $1$R [y/N] " a; [[ "$a" =~ ^[Yy] ]]; }
+ask()     { local a; read -rp "$YE? $1$R (type y or n, then Enter. Enter alone = no) " a; [[ "$a" =~ ^[Yy] ]]; }
 choose()  { # $1 = question, rest = choices; answer in $PICK
   local q="$1" i n; shift
   if (($# == 1)); then PICK="$1"; return; fi
   i=1; for n in "$@"; do printf '  %d) %s\n' "$i" "$n"; i=$((i+1)); done
-  while read -rp "$YE? $q$R " n; do [[ "$n" =~ ^[0-9]+$ ]] && ((n >= 1 && n <= $#)) && { PICK="${!n}"; return; }; done
+  while read -rp "$YE? $q$R Type a number from the list, then press Enter: " n; do [[ "$n" =~ ^[0-9]+$ ]] && ((n >= 1 && n <= $#)) && { PICK="${!n}"; return; }; done
   die "No choice made."
 }
 

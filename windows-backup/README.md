@@ -8,7 +8,7 @@ Copy the whole `windows-backup` folder onto a USB drive formatted as **exFAT** o
 ## Back up
 1. Sign in to the customer's Windows account, plug in the charger and the USB (and their storage drive, if you are using one).
 2. Double-click `Start-Backup.cmd` and accept the administrator prompt.
-3. Pick the drive to save to, type a name or ticket number, and answer the questions.
+3. The script first adds up everything on the PC. It then lists the drives, says whether the backup fits on each, and only lets you pick one that does. Type the number, then a name or ticket number.
 4. After that it runs by itself. Do not wipe until you see the result:
 
 | Result | Meaning |
