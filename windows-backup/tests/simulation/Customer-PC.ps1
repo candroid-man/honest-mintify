@@ -117,7 +117,7 @@ Import-Csv "$folder\Reports\Browsers.csv" | Format-Table -AutoSize | Out-String 
 $rows = Import-Csv "$folder\Reports\Browsers.csv" | Where-Object User -eq margaret
 Check 'Chrome: 3 bookmarks saved, 3 passwords named as not saved' ([bool]($rows | Where-Object { $_.Browser -eq 'Chrome' -and $_.Bookmarks -eq 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -eq 'NO' }))
 Check 'Edge: 3 bookmarks saved, 3 passwords named as not saved' ([bool]($rows | Where-Object { $_.Browser -eq 'Edge' -and $_.Bookmarks -eq 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -eq 'NO' }))
-Check 'Firefox: bookmarks and 3 passwords saved' ([bool]($rows | Where-Object { $_.Browser -eq 'Firefox' -and [int]$_.Bookmarks -ge 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -like 'yes*' }))
+Check 'Firefox: bookmarks and 3 passwords saved' ([bool]($rows | Where-Object { $_.Browser -eq 'Firefox' -and [int]$_.Bookmarks -ge 3 -and $_.Logins -eq 3 -and $_.'Passwords saved' -like 'yes*' }) -and @(Select-String -Path "$folder\Browsers\margaret - Firefox*.html" -Pattern 'recipes\.example', 'cafe\.example', 'church\.example').Count -eq 3)
 foreach ($h in Get-ChildItem "$folder\Browsers\margaret - [CE]*.html") { Check "a browser can import '$($h.Name)'" ((Py "$here\browsers.py" check-import "$work\import-$([guid]::NewGuid())" $h.FullName) -eq 0) }
 
 Write-Host '=== pack for the other machines'

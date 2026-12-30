@@ -70,7 +70,14 @@ if cmd == "seed-chromium":
 elif cmd == "seed-firefox":
     print(firefox(rest[0], """
       const {PlacesUtils} = ChromeUtils.importESModule('resource://gre/modules/PlacesUtils.sys.mjs');
-      for (const [t,u] of arguments[1]) await PlacesUtils.bookmarks.insert({parentGuid: PlacesUtils.bookmarks.toolbarGuid, title: t, url: u});
+      // A brand new Firefox loads its default bookmarks a moment after starting and throws away any made before that.
+      let quiet = 0;
+      for (let i = 0; i < 15 && quiet < 3; i++) {
+        quiet++;
+        for (const [t,u] of arguments[1]) if (!await PlacesUtils.bookmarks.fetch({url: u})) { quiet = 0; await PlacesUtils.bookmarks.insert({parentGuid: PlacesUtils.bookmarks.toolbarGuid, title: t, url: u}); }
+        await new Promise(r => ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs').setTimeout(r, 2500));
+      }
+      if (quiet < 3) throw new Error('bookmarks do not stay');
       for (const [u,n,p] of arguments[0]) { const l = Cc['@mozilla.org/login-manager/loginInfo;1'].createInstance(Ci.nsILoginInfo);
         l.init(u, u, null, n, p, '', ''); await Services.logins.addLoginAsync(l); }
       return 'ok'""", LOGINS, MARKS))
