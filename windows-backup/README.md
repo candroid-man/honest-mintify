@@ -8,13 +8,15 @@ Copy the whole `windows-backup` folder onto a USB drive formatted as **exFAT** o
 ## Back up
 1. Sign in to the customer's Windows account, plug in the charger and the USB (and their storage drive, if you are using one).
 2. Double-click `Start-Backup.cmd` and accept the administrator prompt.
-3. The script first adds up everything on the PC. It then lists the drives, says whether the backup fits on each, and only lets you pick one that does. Type the number, then a name or ticket number.
-4. After that it runs by itself. Do not wipe until you see the result:
+3. If several people use the PC, choose whose files to save.
+4. The script adds up everything, then lists what it is leaving out, with sizes. Press Enter to leave it out, or type numbers to add some of it. **Read this list: a wipe erases everything on it.**
+5. It lists the drives and says whether the backup fits on each. Type the number of one that fits, then a name or ticket number.
+6. After that it runs by itself. Do not wipe until you see the result:
 
 | Result | Meaning |
 | --- | --- |
 | **SAFE TO WIPE** | Every file was copied and matches the original. |
-| **READ BEFORE WIPING** | Every file matches, but something needs a human: cloud-only files, browser passwords that could not be saved, a drive you skipped. |
+| **READ BEFORE WIPING** | Every file matches, but something needs a human: cloud-only files, browser passwords that could not be saved, folders or drives that were left out. |
 | **DO NOT WIPE** | Something could not be copied or read. It is named on screen and in the `RESULT` file. |
 
 If it is cancelled, loses power, or the drive comes loose, the folder on the drive says `RESULT - NOT FINISHED`. Run it again with the same drive and it offers to continue. It checks every file again from the start, so a half-copied file cannot slip through.
@@ -31,10 +33,12 @@ Everything goes into an **OLD FILES** folder on the desktop, with the old folder
 
 If OneDrive syncs the new Windows desktop, OLD FILES goes in the user's folder instead, with a shortcut on the desktop. Otherwise OneDrive would upload everything and could fill the customer's account.
 
-Wi-Fi networks go back into the system, and Firefox data goes back into Firefox if you say yes. For other browsers, import the bookmark files in `Browsers`. App settings (`AppData`), other drives, and folders outside the user's own stay in the backup and are listed for you.
+Wi-Fi networks go back into the system, and Firefox data goes back into Firefox if you say yes. For other browsers, import the bookmark files in `Browsers`. App settings (`AppData`) if you added them, other drives, and folders outside the user's own stay in the backup and are listed for you.
 
 ## What is copied
-Everything on the internal drives **except** Windows, installed programs, caches and temporary files. Unfamiliar folders are kept. Document-type files inside `Program Files` are kept too, because old shop and accounting software stores data there. The exact rules are in [`lib/Rules.ps1`](lib/Rules.ps1), and each backup lists what was left out in `Reports`.
+From the Windows drive, the main folders of each person you choose: Desktop, Documents, Downloads, Pictures, Music, Videos, Favorites, Contacts, cloud folders such as OneDrive and Dropbox, loose files in the user folder, and the Firefox profile. If Windows says one of these folders was moved elsewhere on the drive, it is followed there. Other internal drives are saved whole, apart from games.
+
+Everything else is measured and listed before copying: games, `AppData`, `ProgramData`, folders at the top of `C:`, folders in `C:\Users` that no account uses, and documents kept inside `Program Files`. Thunderbird and Outlook email, iPhone backups and Sticky Notes come first in that list, because they often exist nowhere else. Anything not added is named in the result and in `Reports\Left out on purpose.csv`. Windows itself, caches and temporary files are never saved. The exact rules are in [`lib/Rules.ps1`](lib/Rules.ps1).
 
 * Online-only OneDrive, iCloud or Dropbox files are never downloaded. They are listed in `Reports\Cloud-only files.csv`.
 * Files that are open (such as Outlook mail) are copied from a frozen snapshot of the drive.
@@ -58,7 +62,7 @@ Saved home networks go back on during the restore, on Windows and on Mint, so th
 * A failing drive should be cloned with a dedicated tool first. The script warns when Windows reports one.
 
 ## Options
-Run from an administrator PowerShell: `.\Backup.ps1 -SkipGames` leaves out Steam, Epic and Xbox installs on data drives, and `-Destination E:\Somewhere` skips the drive list.
+Run from an administrator PowerShell: `.\Backup.ps1 -Everything` saves every person and every folder in that list without asking, and `-Destination E:\Somewhere` skips the drive list.
 
 ## Tests
 `tests/Test-Backup.ps1` runs on a real Windows machine for every change, against an exFAT disk. The backup it makes is then restored on Linux by `tests/test-mint-restore.sh`.

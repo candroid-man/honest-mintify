@@ -133,7 +133,7 @@ PY
 fi
 
 section "Not restored automatically"
-echo "App settings (AppData) stay in the backup, along with:"
+echo "App settings (AppData), if you saved them, stay in the backup, along with:"
 for d in "${FROM%/Users/*}"/* "$BACKUP"/Files/*; do
   [[ "${d##*/}" == Users || "$d" == "${FROM%/Users/*}" ]] || echo "  $d"
 done

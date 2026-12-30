@@ -71,6 +71,7 @@ namespace HonestBackup
         public long Size;
         public string Hash;     // SHA-256, set once source and copy agree
         public string Error;
+        public Extra Extra;     // null for what is always saved
         public bool Vanished;   // deleted by Windows or an app while the backup was running
         internal string A, B, ErrA, ErrB;
         internal bool GoneA;
@@ -78,7 +79,7 @@ namespace HonestBackup
 
     public class Skip
     {
-        public string Path, Reason; public long Size;
+        public string Path, Reason; public long Size; internal Extra Extra;
         public Skip(string p, string r, long s) { Path = p; Reason = r; Size = s; }
     }
 
@@ -87,13 +88,17 @@ namespace HonestBackup
         public string Name;     // folder name under Files\, normally the drive letter
         public string Live;     // "C:\"
         public string Snap;     // same folder inside the shadow copy, or null
+        public bool System;     // the Windows drive, where only the main folders are saved unless asked
         public string RoboRoot; // what robocopy reads from (snapshot link, or Live)
         internal string LiveLong { get { return Util.Long(Live); } }
     }
 
     // Live: synced cloud files that are fully on this PC. They are read from the running drive and
     // without backup mode, which would try to copy the cloud marker instead of just the contents.
-    public class Job { public Source Src; public string Rel; public bool Recurse, Live; public List<string> Names; }
+    // A folder outside the main ones. It is measured and shown, and only saved when someone asks for it.
+    public class Extra { public string Path; public long Bytes, Count, Folders, Unread; public bool Keep; }
+
+    public class Job { public Source Src; public Extra Extra; public string Rel; public bool Recurse, Live; public List<string> Names; }
 
     public static class Util
     {
@@ -314,6 +319,7 @@ namespace HonestBackup
         public List<Skip> Skipped = new List<Skip>();   // left out on purpose
         public List<Skip> Links = new List<Skip>();     // shortcuts to other folders, made by hand
         public List<Skip> Problems = new List<Skip>();  // could not be read: blocks "safe to wipe"
+        public List<Extra> Extras = new List<Extra>();
         public long Bytes, LargestFile, Count, Folders;
 
         // Room this takes on a drive: every file fills whole clusters, and a big exFAT drive has big ones.
@@ -323,6 +329,26 @@ namespace HonestBackup
             foreach (Entry e in Files) sum += (e.Size + cluster - 1) / cluster * cluster;
             return sum;
         }
+
+        // Drops every extra that was not marked Keep. Each one has its own robocopy jobs, so nothing else is touched.
+        public void DropExtras()
+        {
+            Files.RemoveAll(delegate(Entry e) { return Out(e.Extra); }); Jobs.RemoveAll(delegate(Job j) { return Out(j.Extra); });
+            foreach (List<Skip> l in new List<Skip>[] { CloudOnly, Skipped, Links, Problems }) l.RemoveAll(delegate(Skip k) { return Out(k.Extra); });
+            Bytes = LargestFile = 0; Count = Files.Count;
+            foreach (Entry e in Files) { Bytes += e.Size; if (e.Size > LargestFile) LargestFile = e.Size; }
+            foreach (Extra x in Extras) if (!x.Keep) { Folders -= x.Folders; if (x.Count + x.Unread > 0) Skipped.Add(new Skip(x.Path, "not a main folder, and not added", x.Bytes)); }
+        }
+        static bool Out(Extra x) { return x != null && !x.Keep; }
+
+        // On the Windows drive a folder matching extra stands apart, unless main brings it back. games applies to every drive.
+        public void SetMain(string[] main, string[] extra, string[] games)
+        {
+            foreach (string m in main) mainDirs.Add(Rule(m));
+            foreach (string m in extra) extraDirs.Add(Rule(m));
+            foreach (string m in games) gameDirs.Add(Rule(m));
+        }
+        List<Regex> mainDirs = new List<Regex>(), extraDirs = new List<Regex>(), gameDirs = new List<Regex>();
 
         List<Regex> skipDirs = new List<Regex>(), dataOnly = new List<Regex>(), keepDirs = new List<Regex>(), skipFiles = new List<Regex>();
         HashSet<string> dataExt = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -361,7 +387,7 @@ namespace HonestBackup
                 if (Stopping) return;
                 List<Job> jobs = new List<Job>();
                 Side side;
-                if (Walk(s, "", false, jobs, out side)) { Job j = new Job(); j.Src = s; j.Rel = ""; j.Recurse = true; j.Live = side == Side.Live; Jobs.Add(j); }
+                if (Walk(s, "", false, null, jobs, out side)) { Job j = new Job(); j.Src = s; j.Rel = ""; j.Recurse = true; j.Live = side == Side.Live; Jobs.Add(j); }
                 else Jobs.AddRange(jobs);
             }
         }
@@ -369,7 +395,7 @@ namespace HonestBackup
         enum Side { Either, Snap, Live }
 
         // Returns true when the whole folder can be handed to one recursive robocopy.
-        bool Walk(Source s, string rel, bool onlyData, List<Job> jobs, out Side side)
+        bool Walk(Source s, string rel, bool onlyData, Extra x, List<Job> jobs, out Side side)
         {
             side = Side.Either;
             if (Stopping) return false;
@@ -389,7 +415,7 @@ namespace HonestBackup
                     int e = Marshal.GetLastWin32Error();
                     if (e == 2) return clean;              // empty drive root
                     if (e == 3) return false;              // folder removed while we were scanning
-                    Problems.Add(new Skip(shown, "folder could not be opened: " + Util.Err(e), 0));
+                    Add(Problems, x, shown, "folder could not be opened: " + Util.Err(e), 0); if (x != null) x.Unread++;
                     return false;
                 }
                 try
@@ -410,66 +436,73 @@ namespace HonestBackup
                             clean = false;
                             // Windows' own compatibility links are hidden + system; people's are not.
                             if ((attr & 6) != 6 && !onlyData && !(isDir && Hit(skipDirs, r)))
-                                Links.Add(new Skip(s.Live + r, "link to another location; contents not followed", 0));
+                                Add(Links, x, s.Live + r, "link to another location; contents not followed", 0);
                             continue;
                         }
-                        if (isDir) { subs.Add(name); if (!seen.Add(name)) Dup(s, r); continue; }
+                        if (isDir) { subs.Add(name); if (!seen.Add(name)) Dup(s, r, x); continue; }
                         if (tag == 0x8000001B) { clean = false; continue; } // app launch alias, no data
-                        if (Hit(skipFiles, r)) { clean = false; Skipped.Add(new Skip(s.Live + r, "Windows system file", size)); continue; }
+                        if (Hit(skipFiles, r)) { clean = false; Add(Skipped, x, s.Live + r, "Windows system file", size); continue; }
                         if (onlyData && !dataExt.Contains(Path.GetExtension(name))) continue;
                         if (IsCloudOnly(attr, tag))
                         {
-                            CloudOnly.Add(new Skip(s.Live + r, "online-only", size));
+                            Add(CloudOnly, x, s.Live + r, "online-only", size);
                             if ((attr & 0x1000) == 0) clean = false; // robocopy /XA:O would not catch it
                             continue;
                         }
-                        if (!seen.Add(name)) Dup(s, r);
+                        if (!seen.Add(name)) Dup(s, r, x);
                         names.Add(name);
                         if ((tag & 0xFFFF0FFF) == 0x9000001A) side = Side.Live;
                         else if (side == Side.Either) side = Side.Snap;
-                        Entry en = new Entry(); en.Src = s; en.Size = size; en.Rel = s.Name + "\\" + r;
+                        Entry en = new Entry(); en.Src = s; en.Size = size; en.Rel = s.Name + "\\" + r; en.Extra = x;
                         Files.Add(en);
-                        Count++; Bytes += size;
+                        Count++; Bytes += size; if (x != null) { x.Count++; x.Bytes += size; }
                         if (size > LargestFile) LargestFile = size;
                     } while (Native.FindNextFileW(h, d));
                     int e2 = Marshal.GetLastWin32Error();
-                    if (e2 != 18) { Problems.Add(new Skip(shown, "folder listing stopped early: " + Util.Err(e2), 0)); clean = false; }
+                    if (e2 != 18) { Add(Problems, x, shown, "folder listing stopped early: " + Util.Err(e2), 0); if (x != null) x.Unread++; clean = false; }
                 }
                 finally { Native.FindClose(h); }
             }
             finally { Marshal.FreeHGlobal(d); }
 
-            Folders++;
+            Folders++; if (x != null) x.Folders++;
             bool ownClean = clean, live = side == Side.Live;
             List<Job> below = new List<Job>();
             foreach (string sub in subs)
             {
                 string r = rel == "" ? sub : rel + "\\" + sub;
                 bool keep = Hit(keepDirs, r);
-                if (!keep && Hit(skipDirs, r)) { clean = false; Skipped.Add(new Skip(s.Live + r, "Windows, cache or temporary folder", 0)); continue; }
+                if (!keep && Hit(skipDirs, r)) { clean = false; Add(Skipped, x, s.Live + r, "Windows, cache or temporary folder", 0); continue; }
                 if (avoid != null && string.Equals((s.Live + r).TrimEnd('\\'), avoid, StringComparison.OrdinalIgnoreCase)) { clean = false; continue; }
+                Extra sub_x = x;
+                if (s.System && Hit(mainDirs, r)) sub_x = null;
+                else if ((s.System && Hit(extraDirs, r)) || Hit(gameDirs, r)) { sub_x = new Extra(); sub_x.Path = s.Live + r; Extras.Add(sub_x); }
+                if (sub_x != x) clean = false;     // copied on its own, so it can be dropped on its own
                 bool only = !keep && (onlyData || Hit(dataOnly, r));
-                if (only && !onlyData) Skipped.Add(new Skip(s.Live + r, "installed programs: only document-type files kept", 0));
+                if (only && !onlyData) Add(Skipped, x, s.Live + r, "installed programs: only document-type files kept", 0);
                 List<Job> mine = new List<Job>();
                 Side its;
-                if (Walk(s, r, only, mine, out its))
+                if (Walk(s, r, only, sub_x, mine, out its))
                 {
-                    Job j = new Job(); j.Src = s; j.Rel = r; j.Recurse = true; j.Live = its == Side.Live; below.Add(j);
+                    Job j = new Job(); j.Src = s; j.Rel = r; j.Extra = sub_x; j.Recurse = true; j.Live = its == Side.Live; below.Add(j);
                     if (side == Side.Either) side = its;
                     else if (its != Side.Either && its != side) clean = false; // snapshot and live parts are copied separately
                 }
                 else { clean = false; below.AddRange(mine); }
             }
             if (clean) return true;
-            if (ownClean) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Live = live; jobs.Add(j); }
-            else if (names.Count > 0) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Names = names; j.Live = live; jobs.Add(j); }
+            if (ownClean) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Extra = x; j.Live = live; jobs.Add(j); }
+            else if (names.Count > 0) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Extra = x; j.Names = names; j.Live = live; jobs.Add(j); }
             jobs.AddRange(below);
             return false;
         }
 
-        void Dup(Source s, string r)
+        static void Add(List<Skip> l, Extra x, string path, string why, long size) { Skip k = new Skip(path, why, size); k.Extra = x; l.Add(k); }
+
+        void Dup(Source s, string r, Extra x)
         {
-            Problems.Add(new Skip(s.Live + r, "two items here differ only by upper/lower case; copy this folder by hand", 0));
+            Add(Problems, x, s.Live + r, "two items here differ only by upper/lower case; copy this folder by hand", 0);
+            if (x != null) x.Unread++;
         }
     }
 

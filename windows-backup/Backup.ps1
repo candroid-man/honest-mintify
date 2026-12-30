@@ -6,13 +6,13 @@
   Start it with Start-Backup.cmd from the USB drive. Options are only needed for special cases.
 .PARAMETER Destination
   Folder to back up into. Without it you pick a drive from a list.
-.PARAMETER SkipGames
-  Leave out Steam/Epic/Xbox game installs on data drives (they can be downloaded again).
+.PARAMETER Everything
+  Save every person and every folder found, not only the main folders. Asks nothing about them.
 .PARAMETER SourceRoot
   For testing: treat this folder as if it were the whole C: drive.
 #>
 [CmdletBinding()]
-param([string]$Destination, [string]$Customer, [switch]$SkipGames, [switch]$Unattended, [string]$SourceRoot)
+param([string]$Destination, [string]$Customer, [switch]$Everything, [switch]$Unattended, [string]$SourceRoot)
 
 $ErrorActionPreference = 'Stop'
 foreach ($f in 'Common', 'Rules', 'Protect', 'Browsers', 'Apps', 'Wifi') { . "$PSScriptRoot\lib\$f.ps1" }
@@ -55,7 +55,32 @@ function Test-Fit($Drive, [string]$Resume) {
 function Show-Biggest {
     Say '   Biggest folders on this PC:'
     foreach ($x in [HonestBackup.Util]::Largest($scan.Files, 4, 12)) { Say ('     {0,10}  {1}' -f (Size $x.Value), $x.Key) }
-    if (-not $SkipGames) { Say '   Game installs can be left out with -SkipGames.' }
+}
+
+# Shows what is outside the main folders, and marks what should come along after all.
+function Select-Extras($People) {
+    $all = @($scan.Extras | Where-Object { $_.Count + $_.Unread -gt 0 } | ForEach-Object {
+        $l = Get-ExtraLabel $_.Path $People
+        [pscustomobject]@{ X = $_; Label = $(if ($_.Unread) { "$l (parts could not be read)".Trim() } else { $l }); First = $l -in $Precious.Values }
+    } | Sort-Object { -not $_.First }, { -$_.X.Bytes })
+    if (-not $all) { return }
+    if ($Everything) { foreach ($e in $all) { $e.X.Keep = $true }; return }
+    $show = 15
+    while ($true) {
+        Write-Host ''; Say '   LEFT OUT unless you add it. A wipe erases all of this:' Yellow
+        $rows = @($all | Select-Object -First $show); $rest = @($all | Select-Object -Skip $show)
+        for ($i = 0; $i -lt $rows.Count; $i++) { Say ('   {0,3}) {1,9}  {2}  {3}' -f ($i + 1), (Size $rows[$i].X.Bytes), $rows[$i].X.Path, $rows[$i].Label) $(if ($rows[$i].First) { 'Yellow' } else { 'Gray' }) }
+        if ($rest) { Say ('        {0,9}  in {1} smaller folders' -f (Size ($rest | ForEach-Object { $_.X.Bytes } | Measure-Object -Sum).Sum), $rest.Count) }
+        if ($Unattended) { return }
+        $a = (Read-Host "   ? Press Enter to leave all of it out. To add some, type their numbers, like 1 3 (all = add everything$(if ($rest) { ', more = show the smaller ones' }))").Trim()
+        if ($a -eq '') { return }
+        if ($a -eq 'all') { foreach ($e in $all) { $e.X.Keep = $true }; return }
+        if ($a -eq 'more') { $show = $all.Count; continue }
+        $n = @($a -split '[\s,]+' | Where-Object { $_ }); $bad = @($n | Where-Object { $_ -notmatch '^\d{1,6}$' -or [int]$_ -lt 1 -or [int]$_ -gt $rows.Count })
+        if ($bad) { Warn "Not understood: $($bad -join ' '). Nothing was added yet."; continue }
+        foreach ($k in $n) { $rows[[int]$k - 1].X.Keep = $true; Good "Added $($rows[[int]$k - 1].X.Path)" }
+        return
+    }
 }
 
 try {
@@ -83,6 +108,33 @@ try {
         }
     }
 
+    # ---------------------------------------------------------------- whose files
+    $live = $roots[0].Live
+    $people = @(Get-People $live ([bool]$SourceRoot)); $chosen = @($people | Where-Object { $_.Account -or $Everything })
+    if (-not $chosen) { $chosen = $people }      # no account matches a folder: better too much than nothing
+    if ($chosen.Count -gt 1 -and -not $Everything -and -not $Unattended) {
+        Section 'Whose files?'
+        $list = @($chosen | Sort-Object { if ($_.Used) { -$_.Used.Ticks } else { 0 } })
+        for ($i = 0; $i -lt $list.Count; $i++) { Say "   $($i + 1)) $($list[$i].Name)$(if ($list[$i].Used) { "  (last used $($list[$i].Used.ToString('yyyy-MM-dd')))" })" }
+        while ($true) {
+            $a = (Read-Host '   ? Press Enter to save everyone, or type the numbers to save, like 1 2').Trim(); if ($a -eq '' -or $a -eq 'all') { break }
+            $n = @($a -split '[\s,]+' | Where-Object { $_ })
+            if (@($n | Where-Object { $_ -notmatch '^\d{1,4}$' -or [int]$_ -lt 1 -or [int]$_ -gt $list.Count })) { Warn "Please type numbers from 1 to $($list.Count)."; continue }
+            $chosen = @($n | Select-Object -Unique | ForEach-Object { $list[[int]$_ - 1] }); break
+        }
+    }
+    # Documents, Desktop and so on can be moved. Follow them on this drive, and warn when they are somewhere not being saved.
+    $moved = @()
+    foreach ($p in $chosen | Where-Object { $_.Sid }) {
+        $k = [Microsoft.Win32.Registry]::Users.OpenSubKey("$($p.Sid)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"); if (-not $k) { continue }
+        foreach ($n in 'Desktop', 'Personal', 'My Pictures', 'My Music', 'My Video', '{374DE290-123F-4565-9164-39C4925E467B}') {
+            $v = ([string]$k.GetValue($n, '', 'DoNotExpandEnvironmentNames')) -ireplace '^%USERPROFILE%', $p.FullName.Replace('$', '$$')
+            if (-not $v -or $v -like '%*') { continue }
+            if ($v.StartsWith($live, 'OrdinalIgnoreCase')) { $moved += $v.Substring($live.Length).TrimEnd('\') }
+            elseif (-not ($roots | Where-Object { $v.StartsWith($_.Live, 'OrdinalIgnoreCase') })) { [void]$Notes.Add("The '$n' folder of $($p.Name) lives at $v, which was NOT backed up.") }
+        }
+    }
+
     # ---------------------------------------------------------------- health checks
     Section 'Checking this PC'
     foreach ($d in Get-PhysicalDisk -ErrorAction SilentlyContinue) {
@@ -104,15 +156,23 @@ try {
     Section 'Measuring what is on this PC'
     $scan = New-Object HonestBackup.Scanner
     foreach ($r in $roots) {
-        $s = New-Object HonestBackup.Source; $s.Name = [string]$r.Name; $s.Live = $r.Live; $s.RoboRoot = $r.Live
+        $s = New-Object HonestBackup.Source; $s.Name = [string]$r.Name; $s.Live = $r.Live; $s.RoboRoot = $r.Live; $s.System = $r.Live -eq $live
         $snap = New-Snapshot $r.Drive $guard
         if ($snap) { $below = $r.Live.Substring(3); $s.Snap = $snap.Device + $below; $s.RoboRoot = Join-Path $snap.Link $below; Good "$($r.Drive) frozen, so files in use are copied too." }
         else { [void]$Notes.Add("$($r.Drive) was copied without a snapshot. Files that were open may be listed as problems.") }
         $scan.Sources.Add($s)
     }
-    $skip = $SkipFolders; if ($SkipGames) { $skip += $GameFolders }
-    $scan.SetRules($skip, $DataOnlyFolders, $KeepFolders, $SkipFiles, $DataTypes, $(if ($SourceRoot) { $Destination } else { $null }))
+    $rules = Get-MainRules $chosen $moved
+    $scan.SetMain($rules.Main, $rules.Extra, $GameFolders)
+    $scan.SetRules($SkipFolders, $DataOnlyFolders, $KeepFolders, $SkipFiles, $DataTypes, $(if ($SourceRoot) { $Destination } else { $null }))
     Watch-Worker $scan 0 { 0 } { '{0:N0} files, {1} ' -f $scan.Count, (Size $scan.Bytes) }
+    Select-Extras $people
+    $scan.DropExtras()
+    $out = @($scan.Extras | Where-Object { -not $_.Keep -and $_.Count + $_.Unread -gt 0 } | Sort-Object { -$_.Bytes })
+    if ($out) {
+        $names = @($out | Select-Object -First 6 | ForEach-Object { "$($_.Path) ($(Size $_.Bytes))" }) -join ', '
+        [void]$Notes.Add("LEFT OUT, and gone after a wipe: $names$(if ($out.Count -gt 6) { ", and $($out.Count - 6) smaller folders" }). See Reports\Left out on purpose.csv.")
+    }
     foreach ($p in $scan.Problems) { [void]$Problems.Add("$($p.Path): $($p.Reason)") }
     $cloudBytes = ($scan.CloudOnly | Measure-Object Size -Sum).Sum
     Good ('{0:N0} files to save, {1}.' -f $scan.Count, (Size $scan.Bytes))
@@ -123,18 +183,6 @@ try {
     if ($scan.Links.Count -le 3) { foreach ($l in $scan.Links) { [void]$Notes.Add("$($l.Path) is a link to another location. Check that the real folder was backed up.") } }
     else { [void]$Notes.Add("$($scan.Links.Count) links to other locations were not followed. Check that the real folders were backed up. See Reports\Links.csv.") }
     if (-not $scan.Count) { Die 'No files were found to back up.' }
-
-    # Documents, Desktop and so on can be pointed at a network share or a drive we are not copying.
-    if (-not $SourceRoot) {
-        $covered = @($roots | ForEach-Object { $_.Live })
-        foreach ($h in Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' }) {
-            $k = $h.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'); if (-not $k) { continue }
-            foreach ($n in 'Desktop', 'Personal', 'My Pictures', 'My Music', 'My Video', '{374DE290-123F-4565-9164-39C4925E467B}') {
-                $v = [string]$k.GetValue($n, '', 'DoNotExpandEnvironmentNames')
-                if ($v -and $v -notlike '%*' -and -not ($covered | Where-Object { $v.StartsWith($_, 'OrdinalIgnoreCase') })) { [void]$Notes.Add("A user's '$n' folder lives at $v, which was NOT backed up.") }
-            }
-        }
-    }
 
     # ---------------------------------------------------------------- where to, and does it fit?
     Section 'Where to save it'
@@ -205,7 +253,7 @@ try {
     "This backup did not finish. DO NOT WIPE THE PC.`r`nRun Start-Backup.cmd again with this drive to continue it." | Set-Content -LiteralPath (Join-Path $Root 'RESULT - NOT FINISHED.txt')
     $scan.CloudOnly | Select-Object Path, Size | Export-Csv (Join-Path $Reports 'Cloud-only files.csv') -NoTypeInformation -Encoding UTF8
     $scan.Links     | Select-Object Path | Export-Csv (Join-Path $Reports 'Links.csv') -NoTypeInformation -Encoding UTF8
-    $scan.Skipped   | Select-Object Path, Reason | Export-Csv (Join-Path $Reports 'Left out on purpose.csv') -NoTypeInformation -Encoding UTF8
+    $scan.Skipped   | Select-Object Path, Reason, Size | Export-Csv (Join-Path $Reports 'Left out on purpose.csv') -NoTypeInformation -Encoding UTF8
 
     Section 'Installed apps'
     try { $apps = @(Export-Apps $Reports); Good "$($apps.Count) apps listed in Reports\Apps.csv." }
@@ -214,10 +262,8 @@ try {
     Section 'Browsers'
     $browsers = @()
     $src = $scan.Sources[0]
-    $users = @(Get-ChildItem -LiteralPath (Join-Path $src.Live 'Users') -Directory -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notin 'Default', 'Default User', 'All Users', 'Public', 'defaultuser0' })
     try {
-        $browsers = @(Export-Browsers $users $src $BrowserDir)
+        $browsers = @(Export-Browsers $chosen $src $BrowserDir)
         foreach ($b in $browsers) { Say ("   {0} / {1} / {2}: {3} bookmarks, {4} passwords" -f $b.User, $b.Browser, $b.Profile, $b.Bookmarks, $b.Logins) }
         if (-not $browsers) { Say '   No browser profiles found.' }
     } catch { Warn $_.Exception.Message; [void]$Notes.Add("The browser step failed, so passwords and bookmarks may be missing: $($_.Exception.Message)") }
