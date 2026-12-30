@@ -3,6 +3,8 @@ name: Customer rehearsal
 # Start it by hand (Actions > Customer rehearsal > Run workflow) after a change to the backup or restore.
 on:
   workflow_dispatch:
+  pull_request:
+    paths: ['windows-backup/**', '.github/workflows/customer-rehearsal.yml']
 permissions:
   contents: read
 concurrency:

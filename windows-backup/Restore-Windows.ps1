@@ -25,9 +25,11 @@ function Restore-Firefox([string]$From) {
     foreach ($l in $text) { if ($l -match '^\[') { $in = $l -like '`[Install*' } elseif ($in -and $l -match '^Default=(.+)$') { $rel = $Matches[1]; break } }
     if (-not $rel) { Warn 'Could not tell which Firefox profile is in use. Copy it by hand.'; return }
     $to = Join-Path $base ($rel -replace '/', '\')
-    Copy-Item -LiteralPath $to -Destination "$to.before-restore" -Recurse -Force
-    robocopy $From $to /E /R:1 /W:1 /XF compatibility.ini parent.lock /NJH /NJS /NDL /NP /NFL | Out-Null
-    if ($LASTEXITCODE -ge 8) { Warn "Firefox profile did not copy completely. The original is in $to.before-restore" } else { Good 'Firefox bookmarks, passwords and settings are back.' }
+    $keep = "$to.before-restore-$(Get-Date -Format yyyyMMddHHmmss)"
+    Copy-Item -LiteralPath $to -Destination $keep -Recurse -Force
+    # /MIR, not /E: a places.sqlite-wal left by the new Firefox would be replayed over the old bookmarks and wipe them.
+    robocopy $From $to /MIR /R:1 /W:1 /XF compatibility.ini parent.lock /NJH /NJS /NDL /NP /NFL | Out-Null
+    if ($LASTEXITCODE -ge 8) { Warn "Firefox profile did not copy completely. The original is in $keep" } else { Good 'Firefox bookmarks, passwords and settings are back.' }
 }
 
 try {

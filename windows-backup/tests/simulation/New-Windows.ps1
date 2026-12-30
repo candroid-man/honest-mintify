@@ -8,6 +8,9 @@ pip install --quiet selenium 2>&1 | Out-Null
 Check 'the USB itself arrived whole' ((Py "$here\files.py" check "$Backup\Files\C\Users\margaret" "$Backup\margaret.json") -eq 0)
 # "Open Firefox once, then close it"
 $ff = 'C:\Program Files\Mozilla Firefox\firefox.exe'; Start-Process $ff "--headless --screenshot $env:TEMP\x.png about:blank" -Wait; Start-Sleep 3
+# Then the worst case: it was cut off, so its half-written databases are still lying in the profile.
+Start-Process $ff '--headless about:blank'; Start-Sleep 20; Get-Process firefox -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
+Check 'the new Firefox left unfinished databases behind' (@(Get-ChildItem "$env:APPDATA\Mozilla\Firefox\Profiles\*\places.sqlite-wal" | Where-Object Length -gt 0).Count -gt 0)
 $desk = [Environment]::GetFolderPath('Desktop'); $old = "$desk\OLD FILES"; Write-Host "Desktop: $desk"
 @('2', 'y', 'y', 'y') + @('') * 10 | Set-Content "$env:TEMP\a.txt" -Encoding Ascii    # margaret, start, Firefox, delete Wi-Fi passwords
 cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Backup\Restore tools\Restore-Windows.ps1`" < $env:TEMP\a.txt > $env:TEMP\out.txt 2>&1"
