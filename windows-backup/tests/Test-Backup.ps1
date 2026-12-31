@@ -184,7 +184,7 @@ $code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
 Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))
 
 # ---- from the top of a real drive, which is hidden + system: File Explorer must still show what was copied
-New-TestDisk 'R' 500 'ntfs'; Put 'R:\Users\zoe\NTUSER.DAT'; Put 'R:\Users\zoe\Documents\z.txt' 'zoe'; Put 'R:\loose.txt'
+New-TestDisk 'R' 500 'ntfs'; Put 'R:\Users\zoe\NTUSER.DAT'; Put 'R:\Users\zoe\Documents\z.txt' 'zoe'; [IO.File]::WriteAllText('R:\loose.txt', 'data')
 robocopy R:\ N:\probe /E /B /COPY:DAT /DCOPY:T /XJ /R:1 /W:1 | Out-Null
 $raw = (Get-Item N:\probe -Force).Attributes; Write-Host "R:\ is $((Get-Item R:\ -Force).Attributes); what robocopy alone makes of it: $raw"
 Check 'robocopy alone hides the copied drive folder (the reason for this test)' ([bool]($raw -band [IO.FileAttributes]::Hidden))
