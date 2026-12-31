@@ -131,6 +131,11 @@ Check 'Wi-Fi: only networks that can reconnect are kept' (($w.Saved -join ',') -
 Check 'Wi-Fi: every other network is named' ($w.Missed.Count -eq 3 -and ($w.Missed -join '|') -like '*Office: work*Locked: *Forgotten: the export failed*')
 $w = Import-Wifi "$root\Wi-Fi"
 Check 'Wi-Fi: restore adds them, for one user when all users is refused' ($w.Added.Count -eq 2 -and -not $w.Failed -and $added.Count -eq 2 -and ($added -join '|') -like '*Cafe.xml user=current*' -and ($added -join '|') -like '*Garden.xml user=all*')
+$script:nets = [ordered]@{}; [void](New-Item -ItemType Directory -Force "$work\store2\{x}"); Set-Content "$work\store2\{x}\1.xml" '<?xml version="1.0"?><Other/>'
+$w = Export-Wifi "$work\wifi2" "$work\store2"
+Check 'Wi-Fi: a record without a name is not called a failed network' (-not $w.Saved -and -not $w.Missed -and $w.Unsure -like '*Manage known networks*')
+$w = Export-Wifi "$work\wifi2" "$work\nothing"
+Check 'Wi-Fi: a PC without networks reports nothing' (-not $w.Saved -and -not $w.Missed -and -not $w.Unsure)
 Remove-Item function:netsh
 Copy-Item "$root\Wi-Fi" "$work\wifi-keep" -Recurse
 
@@ -192,7 +197,7 @@ $c = "$work\cust"; $a = "$c\Users\ann"; $hb = "$a\AppData\Roaming\Mozilla\Firefo
 function Big([string]$Path, [int]$KB) { Put $Path ('x' * ($KB * 1024)) }
 Put "$a\NTUSER.DAT"; Put "$c\Users\ben\NTUSER.DAT"; Put "$c\Users\ben\Documents\ben.txt"; Put "$c\Users\erik\Documents\erik.txt"; Put "$c\Users\Public\Documents\pub.txt"
 foreach ($m in 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'OneDrive - Work') { Put "$a\$m\sub\$m.txt" $m }
-Put "$a\loose.txt"; Put "$hb\places.sqlite" 'fox'
+Put "$a\loose.txt"; Put "$a\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Bookmarks" '{"roots":{"bookmark_bar":{"children":[{"type":"url","name":"x","url":"https://x.example"}]}}}'; Put "$hb\places.sqlite" 'fox'
 Big "$c\Terry\Downloads\t.txt" 900; Big "$a\Games\g.dat" 500; Big "$a\AppData\Roaming\App\s.ini" 400; Big "$a\AppData\Local\Microsoft\Outlook\mail.pst" 10
 Big "$c\ProgramData\Apple\AMP\a.bin" 300; Put "$c\Program Files (x86)\Steam\appcache\x.jpg"; Put "$c\Program Files (x86)\Steam\userdata\1\save.dat"; Put "$c\Program Files\Shop\shop.mdb"
 function Pick-Run([string[]]$Answers, [string]$Folder) {
@@ -210,6 +215,7 @@ Check 'only the main folders and Firefox are saved' ($got -eq (($want | Sort-Obj
 Check 'one person can be chosen, and a wrong number asks again' ($all -like '*1) ann*2) ben*' -and $all -like '*Please type numbers from 1 to 2*')
 foreach ($p in 'Terry', 'Users\ann\Games', 'Users\ann\AppData', 'Users\ben', 'Users\erik', 'ProgramData\Apple', 'Program Files (x86)\Steam', 'Program Files\Shop') { Check "shown as left out: $p" ([bool]($q -match ('^\s+\d+\) .*' + [regex]::Escape("$c\$p") + '(\s|$)'))) }
 Check 'old email on this PC is shown first' ([bool]($q -match '^\s+1\) .*Outlook email'))
+Check 'a missing password list is unknown, not 0' ($all -like '*ann / Brave / Default: 1 bookmarks, unknown passwords*' -and $all -like '*PASSWORDS NOT SAVED: ann / Brave*')
 Check 'a folder with no account is called that' ([bool]($q -match 'Users\\erik  no account') -and [bool]($q -match 'Users\\ben  another person'))
 $r1 = Get-Content "$(Split-Path (Split-Path $t1))\RESULT*.txt" -Raw; $csv = Import-Csv "$(Split-Path (Split-Path $t1))\Reports\Left out on purpose.csv"
 Check 'result and report name what was left out' ($r1 -like '*LEFT OUT, and gone after a wipe:*Terry*' -and [long]($csv | Where-Object Path -eq "$c\Terry").Size -eq 900KB)

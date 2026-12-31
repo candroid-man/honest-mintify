@@ -60,8 +60,11 @@ function Show-Biggest {
 # Shows what is outside the main folders, and marks what should come along after all.
 function Select-Extras($People) {
     $all = @($scan.Extras | Where-Object { $_.Count + $_.Unread -gt 0 } | ForEach-Object {
-        $l = Get-ExtraLabel $_.Path $People
-        [pscustomobject]@{ X = $_; Label = $(if ($_.Unread) { "$l (parts could not be read)".Trim() } else { $l }); First = $l -in $Precious.Values }
+        $x = $_; $l = Get-ExtraLabel $x.Path $People
+        if ($l -eq $Precious['AppData\Local\Microsoft\Outlook']) {
+            $l = if (@($scan.Files | Where-Object { [object]::ReferenceEquals($_.Extra, $x) -and $_.Rel -like '*.pst' }).Count) { 'Outlook email that exists only on this PC (.pst)' } else { 'Outlook copy of an online mailbox (.ost), normally downloads again' }
+        }
+        [pscustomobject]@{ X = $x; Label = $(if ($x.Unread) { "$l (parts could not be read)".Trim() } else { $l }); First = $l -in $Precious.Values -or $l -like 'Outlook email*' }
     } | Sort-Object { -not $_.First }, { -$_.X.Bytes })
     if (-not $all) { return }
     if ($Everything) { foreach ($e in $all) { $e.X.Keep = $true }; return }
@@ -168,7 +171,7 @@ try {
     Watch-Worker $scan 0 { 0 } { '{0:N0} files, {1} ' -f $scan.Count, (Size $scan.Bytes) }
     Select-Extras $people
     $scan.DropExtras()
-    $out = @($scan.Extras | Where-Object { -not $_.Keep -and $_.Count + $_.Unread -gt 0 } | Sort-Object { -$_.Bytes })
+    $out = @($scan.Extras | Where-Object { -not $_.Keep -and $_.Count + $_.Unread -gt 0 } | Sort-Object { $p = $_.Path; -not ($Precious.Keys | Where-Object { $p -like "*\Users\*\$_" }) }, { -$_.Bytes })
     if ($out) {
         $names = @($out | Select-Object -First 6 | ForEach-Object { "$($_.Path) ($(Size $_.Bytes))" }) -join ', '
         [void]$Notes.Add("LEFT OUT, and gone after a wipe: $names$(if ($out.Count -gt 6) { ", and $($out.Count - 6) smaller folders" }). See Reports\Left out on purpose.csv.")
@@ -264,7 +267,7 @@ try {
     $src = $scan.Sources[0]
     try {
         $browsers = @(Export-Browsers $chosen $src $BrowserDir)
-        foreach ($b in $browsers) { Say ("   {0} / {1} / {2}: {3} bookmarks, {4} passwords" -f $b.User, $b.Browser, $b.Profile, $b.Bookmarks, $b.Logins) }
+        foreach ($b in $browsers) { Say ("   {0} / {1} / {2}: {3} bookmarks, {4} passwords" -f $b.User, $b.Browser, $b.Profile, $(if ($b.Bookmarks -lt 0) { 'unknown' } else { $b.Bookmarks }), $(if ($b.Logins -lt 0) { 'unknown' } else { $b.Logins })) }
         if (-not $browsers) { Say '   No browser profiles found.' }
     } catch { Warn $_.Exception.Message; [void]$Notes.Add("The browser step failed, so passwords and bookmarks may be missing: $($_.Exception.Message)") }
     $browsers | Select-Object User, Browser, Profile, Bookmarks, Logins, @{ n = 'Passwords saved'; e = { $_.Captured } }, Note | Export-Csv (Join-Path $Reports 'Browsers.csv') -NoTypeInformation -Encoding UTF8
@@ -276,7 +279,7 @@ try {
     Section 'Wi-Fi networks'
     try {
         $wifi = Export-Wifi (Join-Path $Root 'Wi-Fi')
-        if ($wifi.Saved) { Good "$($wifi.Saved.Count) saved. They reconnect on their own after the restore." } elseif (-not $wifi.Missed) { Say '   None on this PC.' }
+        if ($wifi.Saved) { Good "$($wifi.Saved.Count) saved. They reconnect on their own after the restore." } elseif ($wifi.Unsure) { Warn 'Could not tell whether this PC has saved networks.'; [void]$Notes.Add($wifi.Unsure) } elseif (-not $wifi.Missed) { Say '   None on this PC.' }
         foreach ($m in $wifi.Missed) { [void]$Notes.Add("WI-FI NOT SAVED: $m") }
     } catch { Warn $_.Exception.Message; [void]$Notes.Add("Wi-Fi networks were not saved: $($_.Exception.Message)") }
 

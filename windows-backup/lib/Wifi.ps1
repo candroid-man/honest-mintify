@@ -12,15 +12,18 @@ function Read-WifiProfile([string]$File) {
     [pscustomobject]@{ Name = [string]$p.name; Problem = $why }
 }
 
-# Returns @{ Saved; Missed }, both lists of text.
+# Returns @{ Saved; Missed; Unsure }: two lists of names, and a sentence when it is not clear whether there were any.
 function Export-Wifi([string]$Dir, [string]$StoreDir = (Join-Path $env:ProgramData 'Microsoft\Wlansvc\Profiles\Interfaces')) {
-    $r = [pscustomobject]@{ Saved = @(); Missed = @() }
+    $r = [pscustomobject]@{ Saved = @(); Missed = @(); Unsure = '' }
     # What Windows has stored, read separately so a failed export cannot go unnoticed.
     $stored = @(Get-ChildItem -Path (Join-Path $StoreDir '*\*.xml') -Force -ErrorAction SilentlyContinue |
-        ForEach-Object { try { (Read-WifiProfile $_.FullName).Name } catch { } } | Sort-Object -Unique)
+        ForEach-Object { try { [string](Read-WifiProfile $_.FullName).Name } catch { '' } } | Sort-Object -Unique)
+    # Windows also keeps files there that are not networks, or that cannot be read. They have no name to report.
+    $odd = $stored -contains ''; $stored = @($stored | Where-Object { $_ })
     [void](New-Item -ItemType Directory -Force $Dir)
     Get-ChildItem -LiteralPath $Dir -Filter *.xml | Remove-Item -Force
-    try { [void](netsh wlan export profile "folder=$Dir" key=clear 2>&1) } catch { }
+    $said = ''
+    try { $said = (@(netsh wlan export profile "folder=$Dir" key=clear 2>&1) -join ' ').Trim() } catch { $said = $_.Exception.Message }
     foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Filter *.xml)) {
         $p = Read-WifiProfile $f.FullName
         if ($p.Problem) { $r.Missed += "$($p.Name): $($p.Problem)"; Remove-Item -LiteralPath $f.FullName -Force }
@@ -28,6 +31,7 @@ function Export-Wifi([string]$Dir, [string]$StoreDir = (Join-Path $env:ProgramDa
         else { $r.Saved += $p.Name }
     }
     foreach ($n in $stored) { if ($r.Saved -notcontains $n -and -not ($r.Missed -like "$([WildcardPattern]::Escape($n)): *")) { $r.Missed += "${n}: the export failed" } }
+    if ($odd -and -not $r.Saved -and -not $r.Missed) { $r.Unsure = "Windows handed over no Wi-Fi networks, but it has a Wi-Fi record that could not be read. Look at Settings, Wi-Fi, Manage known networks before wiping. Windows said: $said" }
     if (-not $r.Saved) { Remove-Item -LiteralPath $Dir -Recurse -Force }
     $r
 }
