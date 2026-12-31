@@ -197,7 +197,7 @@ try {
     $scan.SetRules($SkipFolders, $DataOnlyFolders, $KeepFolders, $SkipFiles, $DataTypes, $(if ($SourceRoot) { $Destination } else { $null }))
     Watch-Worker $scan 0 { 0 } { '{0:N0} files, {1} ' -f $scan.Count, (Size $scan.Bytes) }
     if (-not $Quick) { Select-Extras $people }
-    if ($Everything) { foreach ($x in $scan.Extras) { $x.Keep = $true } }
+    if ($Everything) { foreach ($x in $scan.Extras | Where-Object { $_.Count + $_.Unread }) { $x.Keep = $true } }
     $scan.DropExtras()
     if ($scan.Files | Where-Object { $_.Rel -like '*\Users\*\OneDrive*\*' } | Select-Object -First 1) {
         $dedupe = New-Object HonestBackup.Deduper; $dedupe.Scan = $scan
