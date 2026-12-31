@@ -43,13 +43,13 @@ Domains=~.
 EOF
 }
 
-dns_works() {                  # give the network up to ~20s to come back
-  for _ in $(seq 1 20); do
-    resolvectl query --cache=no --legend=no adguard-dns.com >/dev/null 2>&1 && return 0
-    resolvectl query --cache=no --legend=no github.com      >/dev/null 2>&1 && return 0
-    sleep 1
-  done
-  return 1
+dns_works() {                  # give the network up to 20s to come back
+  # one lookup can hang for ~17s when port 853 is blocked, so cap each try and the whole test
+  timeout 20 bash -c '
+    until timeout 4 resolvectl query --cache=no --legend=no adguard-dns.com ||
+          timeout 4 resolvectl query --cache=no --legend=no github.com; do
+      sleep 1
+    done' </dev/null >/dev/null 2>&1
 }
 
 restart_dns() {
@@ -95,6 +95,7 @@ EOF
 restart_dns
 
 section "3. Test"
+echo ">> checking the connection, this can take up to a minute"
 if dns_works; then
   mode="encrypted (DNS-over-TLS)"
 else
