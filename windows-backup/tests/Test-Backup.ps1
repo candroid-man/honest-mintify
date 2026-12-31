@@ -232,13 +232,14 @@ $q = Get-Content "$work\q.out"; $q | Out-Host; $k = (Get-ChildItem N:\Quick -Dir
 $wantQ = @($want | Where-Object { $_ -notlike '*AppData*' }) + 'Users\ann\Documents\old flag.txt'
 Check 'quick copy: exactly the main folders, no browser data' ((Tree "$k\Files\C") -eq (($wantQ | Sort-Object) -join '|'))
 Check 'quick copy: nothing else is made' (-not (Test-Path "$k\Browsers") -and -not (Test-Path "$k\Wi-Fi") -and -not (Test-Path "$k\Restore tools") -and -not (Test-Path "$k\Reports\Apps.csv") -and $all -notlike '*LEFT OUT unless*')
-Check 'quick copy: says it was not checked' ((Test-Path "$k\RESULT - COPIED, NOT CHECKED.txt") -and $all -like '*NOT compared*' -and $all -notlike '*SAFE TO WIPE*')
+Check 'quick copy: every file is compared, and it never says safe to wipe' ((Test-Path "$k\RESULT - READ BEFORE WIPING.txt") -and @(Get-Content "$k\SHA256SUMS.txt").Count -eq $wantQ.Count -and $all -like '*Only the main folders were copied*' -and $all -notlike '*SAFE TO WIPE*')
+$dam = "$k\Files\C\Users\ann\Documents\sub\Documents.txt"; $when = (Get-Item $dam).LastWriteTimeUtc; [IO.File]::WriteAllText($dam, 'DocumentX'); (Get-Item $dam).LastWriteTimeUtc = $when
 Get-ChildItem "$k\RESULT*" | Remove-Item; Set-Content "$k\RESULT - NOT FINISHED.txt" 'x'; Remove-Item "$k\Files\C\Users\ann\Music" -Recurse -Force
 $code = Run '-Destination', 'N:\Quick', '-SourceRoot', $c, '-Customer', 'Full'
 Check 'a full backup never continues a quick copy' ($code -eq 2 -and @(Get-ChildItem N:\Quick -Directory).Count -eq 2 -and (Test-Path "$k\RESULT - NOT FINISHED.txt"))
 @('1') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
 cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Quick -SourceRoot $c -Destination N:\Quick < $work\q.txt > $work\q.out 2>&1"
-Check 'quick copy: continues its own unfinished copy' ((Tree "$k\Files\C") -eq (($wantQ | Sort-Object) -join '|') -and (Test-Path "$k\RESULT - COPIED, NOT CHECKED.txt"))
+Check 'quick copy: continues its own unfinished copy and repairs a damaged file' ([IO.File]::ReadAllText($dam) -ceq 'Documents' -and (Tree "$k\Files\C") -eq (($wantQ | Sort-Object) -join '|') -and (Test-Path "$k\RESULT - READ BEFORE WIPING.txt"))
 Remove-Item N:\Quick -Recurse -Force
 
 # ---- picking a drive from the list

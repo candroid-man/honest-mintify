@@ -24,7 +24,7 @@ If it is cancelled, loses power, or the drive comes loose, the folder on the dri
 `SAFE TO WIPE` covers what the script can see. Before wiping, still open the backup, look at a few files, and ask the customer if anything unusual lives on the PC.
 
 ## Quick copy
-`Start-Quick-Copy.cmd` only copies the main folders to the drive you pick. It skips the app list, browsers, Wi-Fi, the left out list and other drives. It still checks that everything fits and that every file arrived, but it does **not** compare the files with the originals. The result is always `COPIED, NOT CHECKED`, so use the full backup before a wipe. There are no restore scripts with it: open `Files` on the drive and copy back what you need.
+`Start-Quick-Copy.cmd` only copies the main folders to the drive you pick, and compares every file with the original. It skips the app list, browsers (including Firefox passwords), Wi-Fi, the left out list and other drives. The best result it gives is `READ BEFORE WIPING`, because everything outside the main folders is still only on the PC. There are no restore scripts with it: open `Files` on the drive and copy back what you need.
 
 ## Restore
 The backup carries its own restore scripts in `Restore tools`.

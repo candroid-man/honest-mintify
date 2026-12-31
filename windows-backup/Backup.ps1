@@ -7,7 +7,7 @@
 .PARAMETER Destination
   Folder to back up into. Without it you pick a drive from a list.
 .PARAMETER Quick
-  Only copy the main folders. No comparison, app list, browsers or Wi-Fi. Start-Quick-Copy.cmd uses this.
+  Only copy the main folders and check them. No app list, browsers or Wi-Fi. Start-Quick-Copy.cmd uses this.
 .PARAMETER Everything
   Save every person and every folder found, not only the main folders. Asks nothing about them.
 .PARAMETER SourceRoot
@@ -37,7 +37,7 @@ function Get-Drives {
 
 function Get-Unfinished([string]$Folder) {
     Get-ChildItem -LiteralPath $Folder -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and ($_.Name -like '*_copy-only') -eq [bool]$Quick -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) } | ForEach-Object { $_.FullName }
+        Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and ($_.Name -like '*_main-folders') -eq [bool]$Quick -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) } | ForEach-Object { $_.FullName }
 }
 
 # Can this drive hold what the scan found? $Resume is an unfinished backup on it, whose files need no extra room.
@@ -175,7 +175,7 @@ try {
     Watch-Worker $scan 0 { 0 } { '{0:N0} files, {1} ' -f $scan.Count, (Size $scan.Bytes) }
     if (-not $Quick) { Select-Extras $people }
     $scan.DropExtras()
-    if ($Quick) { [void]$Notes.Add('Files were copied but NOT compared with the originals. Use Start-Backup.cmd before a wipe.'); [void]$Notes.Add('Only the main folders were copied. Everything else on this PC would be gone after a wipe.') }
+    if ($Quick) { [void]$Notes.Add('Only the main folders were copied. Everything else on this PC would be gone after a wipe.') }
     $out = @($scan.Extras | Where-Object { -not $_.Keep -and $_.Count + $_.Unread -gt 0 } | Sort-Object { $p = $_.Path; -not ($Precious.Keys | Where-Object { $p -like "*\Users\*\$_" }) }, { -$_.Bytes })
     if ($out -and -not $Quick) {
         $names = @($out | Select-Object -First 6 | ForEach-Object { "$($_.Path) ($(Size $_.Bytes))" }) -join ', '
@@ -241,7 +241,7 @@ try {
         if (-not $Customer) { $Customer = if ($Unattended) { 'Customer' } else { Read-Host '   ? Type the customer name or ticket number, then press Enter' } }
         $Customer = SafeName $Customer; if (-not $Customer) { $Customer = 'Customer' }
     } else { $Customer = (Split-Path $resume -Leaf) -replace "_$([regex]::Escape($env:COMPUTERNAME))_.*$" }
-    $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}{3}' -f $Customer, $env:COMPUTERNAME, (Get-Date), $(if ($Quick) { '_copy-only' })) }
+    $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}{3}' -f $Customer, $env:COMPUTERNAME, (Get-Date), $(if ($Quick) { '_main-folders' })) }
     $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'
 
     foreach ($d in $declined | Where-Object Disk -ne $target.Disk) { [void]$Notes.Add("Drive $($d.Letter) $($d.Label) was NOT backed up$(if (-not $Quick) { ' (your choice)' }). Do not wipe it.") }
@@ -299,11 +299,11 @@ try {
     if ($copy.WorstExit -ge 8) { Warn 'robocopy skipped some files. The next step retries them.' } else { Good 'Copy finished.' }
 
     # ---------------------------------------------------------------- verify
-    Section $(if ($Quick) { 'Making sure every file arrived' } else { 'Checking every file against the original' })
+    Section 'Checking every file against the original'
     $check = New-Object HonestBackup.Verifier
-    $check.Files = $scan.Files; $check.DestFiles = $FilesDir; $check.SizeOnly = $Quick
-    if ($Quick) { Watch-Worker $check 0 { 0 } { '{0:N0}/{1:N0} files ' -f $check.Ok, $scan.Count } }
-    else { Watch-Worker $check ($scan.Bytes * 2) { $check.BytesA + $check.BytesB } { if ($check.Repairing) { 'fixing {0:N0} ' -f $check.Recopied } else { '' } }; [HonestBackup.Util]::WriteSums($scan.Files, (Join-Path $Root 'SHA256SUMS.txt')) }
+    $check.Files = $scan.Files; $check.DestFiles = $FilesDir
+    Watch-Worker $check ($scan.Bytes * 2) { $check.BytesA + $check.BytesB } { if ($check.Repairing) { 'fixing {0:N0} ' -f $check.Recopied } else { '' } }
+    [HonestBackup.Util]::WriteSums($scan.Files, (Join-Path $Root 'SHA256SUMS.txt'))
     foreach ($e in $scan.Files) {
         if ($e.Error) { [void]$Problems.Add("$($e.Rel): $($e.Error)") }
         elseif ($e.Vanished) { [void]$Notes.Add("$($e.Rel) was deleted by a program while the backup ran.") }
@@ -318,10 +318,10 @@ try {
     }
 
     # ---------------------------------------------------------------- result
-    $verdict, $color, $exit = if ($Problems.Count) { 'DO NOT WIPE', 'Red', 1 } elseif ($Quick) { 'COPIED, NOT CHECKED', 'Yellow', 2 } elseif ($Notes.Count) { 'READ BEFORE WIPING', 'Yellow', 2 } else { 'SAFE TO WIPE', 'Green', 0 }
+    $verdict, $color, $exit = if ($Problems.Count) { 'DO NOT WIPE', 'Red', 1 } elseif ($Notes.Count) { 'READ BEFORE WIPING', 'Yellow', 2 } else { 'SAFE TO WIPE', 'Green', 0 }
     $report = @(
         "RESULT: $verdict", '', "Customer: $Customer", "PC: $env:COMPUTERNAME", "Finished: $(Get-Date -Format 'yyyy-MM-dd HH:mm')  (took $([int]((Get-Date) - $started).TotalMinutes) minutes)", "Script version: $Version", ''
-        ($(if ($Quick) { 'Files copied, not compared' } else { 'Files checked and identical' }) + ': {0:N0} of {1:N0} ({2})' -f $check.Ok, $scan.Count, (Size $scan.Bytes))
+        ('Files checked and identical: {0:N0} of {1:N0} ({2})' -f $check.Ok, $scan.Count, (Size $scan.Bytes))
         ('Copied again after the first try failed: {0:N0}' -f $check.Recopied), $(if (-not $Quick) { "Apps listed: $($apps.Count)" }), ''
         "PROBLEMS ($($Problems.Count))"; $(if ($Problems.Count) { $Problems | ForEach-Object { "  - $_" } } else { '  none' }); ''
         "READ BEFORE WIPING ($($Notes.Count))"; $(if ($Notes.Count) { $Notes | ForEach-Object { "  - $_" } } else { '  none' })
@@ -330,7 +330,7 @@ try {
     $report | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $Root "RESULT - $verdict.txt")
 
     Section 'Result'
-    Say ("   {0:N0} of {1:N0} files copied$(if (-not $Quick) { ' and checked' })." -f $check.Ok, $scan.Count) White
+    Say ('   {0:N0} of {1:N0} files copied and checked.' -f $check.Ok, $scan.Count) White
     foreach ($p in @($Problems) | Select-Object -First 15) { Say "   X   $p" Red }
     foreach ($n in @($Notes) | Select-Object -First 15) { Warn $n }
     if ($Problems.Count -gt 15 -or $Notes.Count -gt 15) { Say '   ...and more in the RESULT file.' }
