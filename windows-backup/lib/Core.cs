@@ -256,6 +256,12 @@ namespace HonestBackup
             return sum;
         }
 
+        public static bool SizeIs(string p, long size)
+        {
+            AttrData d;
+            return GetFileAttributesExW(Long(p), 0, out d) && (((long)d.SizeHigh << 32) | d.SizeLow) == size;
+        }
+
         // sha256sum format, so Linux can check the backup with: sha256sum -c SHA256SUMS.txt
         public static void WriteSums(List<Entry> files, string path)
         {
@@ -339,11 +345,17 @@ namespace HonestBackup
             foreach (Entry e in Files) { Bytes += e.Size; if (e.Size > LargestFile) LargestFile = e.Size; }
             foreach (Extra x in Extras) if (!x.Keep) { Folders -= x.Folders; if (x.Count + x.Unread > 0) Skipped.Add(new Skip(x.Path, "not a main folder, and not added", x.Bytes)); }
         }
+        // Quick copy: extras are not even measured, except on the way to a main folder that was moved into one.
+        public bool MainOnly;
+        string[] mainPaths = new string[0];
+        bool OnTheWay(string r) { foreach (string m in mainPaths) if (m.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase)) return true; return false; }
+
         static bool Out(Extra x) { return x != null && !x.Keep; }
 
         // On the Windows drive a folder matching extra stands apart, unless main brings it back. games applies to every drive.
         public void SetMain(string[] main, string[] extra, string[] games)
         {
+            mainPaths = main;
             foreach (string m in main) mainDirs.Add(Rule(m));
             foreach (string m in extra) extraDirs.Add(Rule(m));
             foreach (string m in games) gameDirs.Add(Rule(m));
@@ -477,6 +489,7 @@ namespace HonestBackup
                 Extra sub_x = x;
                 if (s.System && Hit(mainDirs, r)) sub_x = null;
                 else if ((s.System && Hit(extraDirs, r)) || Hit(gameDirs, r)) { sub_x = new Extra(); sub_x.Path = s.Live + r; Extras.Add(sub_x); }
+                if (MainOnly && sub_x != null && !OnTheWay(r)) { clean = false; continue; }
                 if (sub_x != x) clean = false;     // copied on its own, so it can be dropped on its own
                 bool only = !keep && (onlyData || Hit(dataOnly, r));
                 if (only && !onlyData) Add(Skipped, x, s.Live + r, "installed programs: only document-type files kept", 0);
@@ -649,6 +662,7 @@ namespace HonestBackup
     {
         public List<Entry> Files; public string DestFiles;
         public long BytesA, BytesB; public int Ok, Bad, Recopied, Vanished; public volatile bool Repairing;
+        public bool SizeOnly;   // quick copy: only make sure every file arrived, without reading it back
 
         string DestOf(Entry e) { return Util.Long(DestFiles.TrimEnd('\\') + "\\" + e.Rel); }
         static string Below(Entry e) { return e.Rel.Substring(e.Src.Name.Length + 1); }
@@ -680,8 +694,29 @@ namespace HonestBackup
             return false;
         }
 
+        void RunSizeOnly()
+        {
+            foreach (Entry e in Files)
+            {
+                if (Stopping) return;
+                Current = e.Rel; string to = DestOf(e);
+                if (Util.SizeIs(to, e.Size) && !Util.IsTied(to)) { Ok++; continue; }
+                if (!Directory.Exists(DestFiles)) throw new IOException(Copier.Gone);
+                string msg = "";
+                for (int i = 0; i < 2 && msg != null; i++)
+                {
+                    msg = e.Src.Snap == null ? "" : Util.Copy(e.Src.Snap + Below(e), to);
+                    if (msg != null) msg = Util.Copy(e.Src.LiveLong + Below(e), to);
+                }
+                if (msg == null) { Ok++; Recopied++; }
+                else if (Native.GetFileAttributesW(e.Src.LiveLong + Below(e)) == 0xFFFFFFFF && e.Src.Snap == null) { e.Vanished = true; Vanished++; }
+                else { e.Error = msg; Bad++; }
+            }
+        }
+
         protected override void Run()
         {
+            if (SizeOnly) { RunSizeOnly(); return; }
             Exception other = null;
             Thread t = new Thread(delegate()
             {

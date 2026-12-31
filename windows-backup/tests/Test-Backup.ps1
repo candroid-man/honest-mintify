@@ -224,6 +224,23 @@ $t2 = Pick-Run @('1', '99', "$n") 'N:\Pick2'; $got2 = Tree $t2
 Check 'one left out folder can be added by number' ($got2 -eq ((@($want) + 'Terry\Downloads\t.txt' | Sort-Object) -join '|') -and (Get-Content "$work\q.out" -Raw) -like '*Not understood: 99*')
 Remove-Item N:\Pick1, N:\Pick2 -Recurse -Force
 
+# ---- quick copy
+Put "$c\Users\ann\Documents\old flag.txt" 'flag'; attrib +o "$c\Users\ann\Documents\old flag.txt"
+@('1') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Quick -SourceRoot $c -Destination N:\Quick -Customer Ann < $work\q.txt > $work\q.out 2>&1"
+$q = Get-Content "$work\q.out"; $q | Out-Host; $k = (Get-ChildItem N:\Quick -Directory)[0].FullName; $all = $q -join "`n"
+$wantQ = @($want | Where-Object { $_ -notlike '*AppData*' }) + 'Users\ann\Documents\old flag.txt'
+Check 'quick copy: exactly the main folders, no browser data' ((Tree "$k\Files\C") -eq (($wantQ | Sort-Object) -join '|'))
+Check 'quick copy: nothing else is made' (-not (Test-Path "$k\Browsers") -and -not (Test-Path "$k\Wi-Fi") -and -not (Test-Path "$k\Restore tools") -and -not (Test-Path "$k\Reports\Apps.csv") -and $all -notlike '*LEFT OUT unless*')
+Check 'quick copy: says it was not checked' ((Test-Path "$k\RESULT - COPIED, NOT CHECKED.txt") -and $all -like '*NOT compared*' -and $all -notlike '*SAFE TO WIPE*')
+Get-ChildItem "$k\RESULT*" | Remove-Item; Set-Content "$k\RESULT - NOT FINISHED.txt" 'x'; Remove-Item "$k\Files\C\Users\ann\Music" -Recurse -Force
+$code = Run '-Destination', 'N:\Quick', '-SourceRoot', $c, '-Customer', 'Full'
+Check 'a full backup never continues a quick copy' ($code -eq 2 -and @(Get-ChildItem N:\Quick -Directory).Count -eq 2 -and (Test-Path "$k\RESULT - NOT FINISHED.txt"))
+@('1') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Quick -SourceRoot $c -Destination N:\Quick < $work\q.txt > $work\q.out 2>&1"
+Check 'quick copy: continues its own unfinished copy' ((Tree "$k\Files\C") -eq (($wantQ | Sort-Object) -join '|') -and (Test-Path "$k\RESULT - COPIED, NOT CHECKED.txt"))
+Remove-Item N:\Quick -Recurse -Force
+
 # ---- picking a drive from the list
 @('1', '', '99', '', '1', 'Ann') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
 cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -SourceRoot $c < $work\q.txt > $work\q.out 2>&1"

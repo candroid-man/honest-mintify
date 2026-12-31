@@ -74,12 +74,12 @@ function Get-People([string]$Live, [bool]$Test) {
 }
 
 # Returns the main and extra rules for the Windows drive.
-function Get-MainRules($Chosen, [string[]]$MovedFolders) {
+function Get-MainRules($Chosen, [string[]]$MovedFolders, [bool]$FoldersOnly) {
     $main = @('Users') + @($MovedFolders | Where-Object { $_ }); $extra = @('*', 'ProgramData\*', 'Program Files\*', 'Program Files (x86)\*', 'Users\*')
     $main += 'Users\Public'
     foreach ($p in $Chosen) {
         $main += "Users\$($p.Name)"; $extra += "Users\$($p.Name)\*"
-        $main += $MainFolders | ForEach-Object { "Users\$($p.Name)\$_" }; $extra += $Precious.Keys | ForEach-Object { "Users\$($p.Name)\$_" }
+        $main += $MainFolders | Where-Object { -not $FoldersOnly -or $_ -notlike 'AppData\*' } | ForEach-Object { "Users\$($p.Name)\$_" }; $extra += $Precious.Keys | ForEach-Object { "Users\$($p.Name)\$_" }
     }
     @{ Main = [string[]]$main; Extra = [string[]]$extra }
 }
