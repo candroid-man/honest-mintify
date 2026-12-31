@@ -108,6 +108,7 @@ Check 'settings are back at the end' ((State) -eq $clean)
 
 Write-Host ('robocopy was started {0} times in all' -f @(Select-String -Path "$folder\Reports\Copy log.txt" -Pattern '^> robocopy').Count)
 Write-Host '=== is it all there?'
+Check 'File Explorer would show the C folder' (@(Get-ChildItem "$folder\Files").Name -contains 'C')
 $f = "$folder\Files\C\Users"; $all = $r -join "`n"
 Check "every one of Margaret's files is in the backup, checked separately" ((Py "$here\files.py" check "$f\margaret" "$work\margaret.json") -eq 0)
 Check "every one of Dave's files is in the backup, checked separately" ((Py "$here\files.py" check "$f\dave" "$work\dave.json") -eq 0)

@@ -178,6 +178,18 @@ Check 'cancel stops the copy at once' (-not $c.Running -and $c.JobsDone -lt 200 
 $code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
 Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))
 
+# ---- from the top of a real drive, which is hidden + system: File Explorer must still show what was copied
+New-TestDisk 'R' 500 'ntfs'; Put 'R:\Users\zoe\NTUSER.DAT'; Put 'R:\Users\zoe\Documents\z.txt' 'zoe'; Put 'R:\loose.txt'
+robocopy R:\ N:\probe /E /B /COPY:DAT /DCOPY:T /XJ /R:1 /W:1 | Out-Null
+$raw = (Get-Item N:\probe -Force).Attributes; Write-Host "R:\ is $((Get-Item R:\ -Force).Attributes); what robocopy alone makes of it: $raw"
+Check 'robocopy alone hides the copied drive folder (the reason for this test)' ([bool]($raw -band [IO.FileAttributes]::Hidden))
+foreach ($mode in '-Quick', '-Everything') {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here\Backup.ps1" -Unattended $mode -Destination "N:\Top$mode" -SourceRoot R:\ -Customer Zoe | Out-Host
+    $fd = "$((Get-ChildItem "N:\Top$mode" -Directory)[0].FullName)\Files"
+    # no -Force here: hidden folders stay out of this list, as they do in File Explorer
+    Check "copied drive folder is visible ($mode)" (@(Get-ChildItem $fd).Name -eq 'C' -and @(Get-ChildItem "$fd\C").Name -contains 'Users' -and [IO.File]::ReadAllText("$fd\C\Users\zoe\Documents\z.txt") -eq 'zoe')
+}
+
 # ---- the drive list: measured first, and a drive that cannot hold the backup cannot be picked
 New-TestDisk 'X' 6000 'fat32'; New-TestDisk 'S' 1500
 $big = "$work\big"; Put "$big\Users\ann\Videos\note.txt"

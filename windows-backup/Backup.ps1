@@ -23,7 +23,7 @@ $Version = '1.0'
 $Problems = New-Object Collections.ArrayList    # any of these means: do not wipe
 $Notes    = New-Object Collections.ArrayList    # read these before wiping
 $SysDrive = $env:SystemDrive
-$exit = 1; $guard = $null; $Root = $null
+$exit = 1; $guard = $null; $Root = $null; $FilesDir = $null
 
 function Get-Drives {
     foreach ($v in Get-Volume | Where-Object DriveLetter) {
@@ -57,6 +57,14 @@ function Test-Fit($Drive, [string]$Resume) {
 function Show-Biggest {
     Say '   Biggest folders on this PC:'
     foreach ($x in [HonestBackup.Util]::Largest($scan.Files, 4, 12)) { Say ('     {0,10}  {1}' -f (Size $x.Value), $x.Key) }
+}
+
+# The top of every Windows drive is itself hidden + system, and robocopy passes that on to Files\C.
+# File Explorer then shows Files as empty, as if nothing had been copied.
+function Show-DriveFolders {
+    foreach ($d in Get-ChildItem -LiteralPath $FilesDir -Directory -Force -ErrorAction SilentlyContinue) {
+        if ($d.Attributes -band [IO.FileAttributes]'Hidden, System') { $d.Attributes = $d.Attributes -band -bnot [int][IO.FileAttributes]'Hidden, System' }
+    }
 }
 
 # Shows what is outside the main folders, and marks what should come along after all.
@@ -296,6 +304,7 @@ try {
     $copy.Jobs = $scan.Jobs; $copy.DestFiles = $FilesDir; $copy.LogPath = Join-Path $Reports 'Copy log.txt'
     $started = Get-Date
     Watch-Worker $copy $scan.Bytes { $had + $copy.LiveBytes } { '{0:N0}/{1:N0} files ' -f $copy.Files, $scan.Count }
+    Show-DriveFolders
     if ($copy.WorstExit -ge 8) { Warn 'robocopy skipped some files. The next step retries them.' } else { Good 'Copy finished.' }
 
     # ---------------------------------------------------------------- verify
@@ -309,6 +318,8 @@ try {
         elseif ($e.Vanished) { [void]$Notes.Add("$($e.Rel) was deleted by a program while the backup ran.") }
     }
     if ($check.Ok + $check.Bad + $check.Vanished -ne $scan.Count) { [void]$Problems.Add('Internal check failed: not every file was accounted for.') }
+
+    Show-DriveFolders     # again: the check creates folders too
 
     # Everything needed for the restore travels with the backup.
     if (-not $Quick) {
@@ -335,7 +346,7 @@ try {
     foreach ($n in @($Notes) | Select-Object -First 15) { Warn $n }
     if ($Problems.Count -gt 15 -or $Notes.Count -gt 15) { Say '   ...and more in the RESULT file.' }
     Write-Host ''; Write-Host "   $verdict   " -ForegroundColor Black -BackgroundColor $color
-    Say "`n   $Root`n"
+    Say "`n   The files are in $FilesDir`n"
 }
 catch {
     $exit = 1
@@ -344,6 +355,7 @@ catch {
     Write-Host '   DO NOT WIPE   ' -ForegroundColor Black -BackgroundColor Red
 }
 finally {
+    if ($FilesDir) { try { Show-DriveFolders } catch { } }     # also after Ctrl+C
     if ($guard -or (Test-Path $StateFile)) { try { Stop-Protection; Say '   Sleep and Windows Update settings are back to how they were.' } catch { Warn "Some power or update settings were not restored: $($_.Exception.Message)" } }
 }
 if ($Unattended) { exit $exit }
