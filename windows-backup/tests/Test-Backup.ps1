@@ -253,6 +253,20 @@ $t2 = Pick-Run @('1', '99', "$n") 'N:\Pick2'; $got2 = Tree $t2
 Check 'one left out folder can be added by number' ($got2 -eq ((@($want) + 'Other files\C\Terry\Downloads\t.txt' | Sort-Object) -join '|') -and (Get-Content "$work\q.out" -Raw) -like '*Not understood: 99*')
 Remove-Item N:\Pick1, N:\Pick2 -Recurse -Force
 
+# ---- Windows moved Desktop and Documents into OneDrive (a made-up account, with its own registry file)
+$m = "$work\moved"; $u = "$m\Users\kay"; $sid = 'S-1-5-21-11-22-33-4444'; $pl = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+Put "$u\NTUSER.DAT"; Put "$u\OneDrive\Desktop\a.txt" 'new'; Put "$u\Desktop\a.txt" 'old'; Put "$u\OneDrive\Documents\b.txt" 'same'; Put "$u\Downloads\b.txt" 'same'; Put "$u\OneDrive\other\b.txt" 'same'
+[void](New-Item -ItemType Directory "$u\Documents"); Put "$u\OneDrive\Pictures\p.png"; Put "$m\Data\Tunes\t.mp3"
+[void](New-Item 'HKCU:\HbTest' -Force); reg save HKCU\HbTest "$work\kay.hiv" /y | Out-Null; reg load "HKU\$sid" "$work\kay.hiv" | Out-Null; [void](New-Item $pl -Force); Set-ItemProperty $pl ProfileImagePath $u
+$uf = "HKU\$sid\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+foreach ($x in @('Desktop', '%USERPROFILE%\OneDrive\Desktop'), @('Personal', "$u\OneDrive\Documents"), @('My Pictures', '%USERPROFILE%\OneDrive\Pictures'), @('My Music', "$m\Data\Tunes"), @('My Video', '%USERPROFILE%\Videos')) { reg add $uf /v $x[0] /t REG_EXPAND_SZ /d $x[1] /f | Out-Null }
+foreach ($mode in '-Quick', '-Everything') {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here\Backup.ps1" -Unattended $mode -SourceRoot $m -Destination "N:\Moved$mode" -Customer Kay | Out-Host
+    $kb = (Get-ChildItem "N:\Moved$mode" -Directory)[0].FullName; $got = Tree $kb; Write-Host $got
+    Check "folders moved into OneDrive are straight in Files, and an old one is kept beside it ($mode)" ($got -eq ((@('Files\Desktop\a.txt', 'Files\Desktop (old, not in use)\a.txt', 'Files\Documents\b.txt', 'Files\Downloads\b.txt', 'Files\Pictures\p.png', 'Files\Music\t.mp3') | Sort-Object) -join '|') -and [IO.File]::ReadAllText("$kb\Files\Desktop\a.txt") -eq 'new' -and [IO.File]::ReadAllText("$kb\Files\Desktop (old, not in use)\a.txt") -eq 'old' -and -not (Test-Path "$kb\Files\Documents (old, not in use)"))
+}
+[gc]::Collect(); reg unload "HKU\$sid" | Out-Null; Remove-Item $pl, 'HKCU:\HbTest' -Recurse
+
 # ---- quick copy
 Put "$c\Users\ann\Documents\old flag.txt" 'flag'; attrib +o "$c\Users\ann\Documents\old flag.txt"
 @('1') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii

@@ -96,7 +96,14 @@ namespace HonestBackup
         // A person's folder goes straight into Files\ (Files\Desktop, Files\Documents), or Files\name when there are several people.
         // Their app settings and everything from elsewhere go to Other files\, under the path they had.
         List<string[]> homes = new List<string[]>();
-        public void AddHome(string from, string to) { homes.Add(new string[] { from, to }); }
+        public void AddHome(string from, string to) { Add(from, to, "AppData\\"); }
+        // Desktop, Documents and so on that were moved, such as into OneDrive, still go to Files\Desktop. The deepest folder wins.
+        public void AddFolder(string from, string to) { Add(from, to, null); }
+        void Add(string from, string to, string except)
+        {
+            homes.Add(new string[] { from, to, except });
+            homes.Sort(delegate(string[] a, string[] b) { return b[0].Length.CompareTo(a[0].Length); });
+        }
         public string Map(string rel)
         {
             foreach (string[] h in homes)
@@ -104,7 +111,7 @@ namespace HonestBackup
                 if (string.Equals(rel, h[0], StringComparison.OrdinalIgnoreCase)) return h[1];
                 if (!rel.StartsWith(h[0] + "\\", StringComparison.OrdinalIgnoreCase)) continue;
                 string below = rel.Substring(h[0].Length + 1);
-                if (!(below + "\\").StartsWith("AppData\\", StringComparison.OrdinalIgnoreCase)) return h[1] + "\\" + below;
+                if (h[2] == null || !(below + "\\").StartsWith(h[2], StringComparison.OrdinalIgnoreCase)) return h[1] + "\\" + below;
             }
             return "Other files\\" + Name + (rel == "" ? "" : "\\" + rel);
         }
@@ -115,6 +122,7 @@ namespace HonestBackup
     // A folder outside the main ones. It is measured and shown, and only saved when someone asks for it.
     public class Extra { public string Path; public long Bytes, Count, Folders, Unread; public bool Keep;
         public bool Media;      // Pictures, Music or Videos: Keep turns off when there is no media in it
+        internal bool Any;      // every file counts: an old Desktop that was moved, dropped only when empty
         public string Sample;   // one of the files in it
     }
 
@@ -311,6 +319,14 @@ namespace HonestBackup
             foreach (string s in subs) Unhide(longPath + "\\" + s);
         }
 
+        // Two files must never end up as one. Returns the first clash, or null.
+        public static string Clash(List<Entry> files)
+        {
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Entry e in files) if (!seen.Add(e.Dest)) return e.Rel;
+            return null;
+        }
+
         // Biggest folders, for when the backup will not fit.
         public static List<KeyValuePair<string, long>> Largest(List<Entry> files, int depth, int top)
         {
@@ -450,6 +466,8 @@ namespace HonestBackup
         }
         // Folders that are only worth saving when there is media in them.
         public void SetMedia(string[] dirs, string[] exts) { foreach (string m in dirs) mediaDirs.Add(Rule(m)); foreach (string e in exts) mediaExt.Add(e); }
+        public void SetOld(string[] dirs) { foreach (string m in dirs) oldDirs.Add(Rule(m)); }
+        List<Regex> oldDirs = new List<Regex>();
         List<Regex> mediaDirs = new List<Regex>(); HashSet<string> mediaExt = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         List<Regex> mainDirs = new List<Regex>(), extraDirs = new List<Regex>(), gameDirs = new List<Regex>();
@@ -547,7 +565,7 @@ namespace HonestBackup
                         if (isDir) { subs.Add(name); if (!seen.Add(name)) Dup(s, r, x); continue; }
                         if (tag == 0x8000001B) { clean = false; continue; } // app launch alias, no data
                         if (string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "thumbs.db", StringComparison.OrdinalIgnoreCase)) continue; // folder icons; robocopy /XF skips them too
-                        if (x != null && x.Media) { if (mediaExt.Contains(Path.GetExtension(name))) x.Keep = true; else if (x.Sample == null) x.Sample = name; }
+                        if (x != null && x.Media) { if (x.Any || mediaExt.Contains(Path.GetExtension(name))) x.Keep = true; else if (x.Sample == null) x.Sample = name; }
                         if (Hit(skipFiles, r)) { clean = false; Add(Skipped, x, s.Live + r, "Windows system file", size); continue; }
                         if (onlyData && !dataExt.Contains(Path.GetExtension(name))) continue;
                         if (IsCloudOnly(attr, tag))
@@ -586,7 +604,7 @@ namespace HonestBackup
                 if (s.System && Hit(mainDirs, r)) sub_x = null;
                 else if ((s.System && Hit(extraDirs, r)) || Hit(gameDirs, r)) { sub_x = new Extra(); sub_x.Path = s.Live + r; Extras.Add(sub_x); }
                 Extra box = null;
-                if (s.System && sub_x == null && Hit(mediaDirs, r)) { box = sub_x = new Extra(); box.Path = s.Live + r; box.Media = true; }
+                if (s.System && sub_x == null && (Hit(mediaDirs, r) || Hit(oldDirs, r))) { box = sub_x = new Extra(); box.Path = s.Live + r; box.Media = true; box.Any = !Hit(mediaDirs, r); }
                 if (MainOnly && sub_x != null && !sub_x.Media && !OnTheWay(r)) { clean = false; continue; }
                 if (sub_x != x) clean = false;     // copied on its own, so it can be dropped on its own
                 if (!string.Equals(s.Map(r), s.Map(rel) + "\\" + sub, StringComparison.OrdinalIgnoreCase)) clean = false;   // goes somewhere else on the backup

@@ -145,13 +145,19 @@ try {
     # One person's folders go straight into Files. Several people each get their own folder in it, or their Desktops would mix.
     $homes = @($chosen | Sort-Object Name | ForEach-Object { [pscustomobject]@{ From = "Users\$($_.Name)"; To = $(if ($chosen.Count -eq 1) { 'Files' } else { "Files\$($_.Name)" }) } })
     # Documents, Desktop and so on can be moved. Follow them on this drive, and warn when they are somewhere not being saved.
-    $moved = @()
+    $moved = @(); $folders = @(); $known = [ordered]@{ 'Desktop' = 'Desktop'; 'Personal' = 'Documents'; 'My Pictures' = 'Pictures'; 'My Music' = 'Music'; 'My Video' = 'Videos'; '{374DE290-123F-4565-9164-39C4925E467B}' = 'Downloads' }
     foreach ($p in $chosen | Where-Object { $_.Sid }) {
         $k = [Microsoft.Win32.Registry]::Users.OpenSubKey("$($p.Sid)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"); if (-not $k) { continue }
-        foreach ($n in 'Desktop', 'Personal', 'My Pictures', 'My Music', 'My Video', '{374DE290-123F-4565-9164-39C4925E467B}') {
+        foreach ($n in $known.Keys) {
             $v = ([string]$k.GetValue($n, '', 'DoNotExpandEnvironmentNames')) -ireplace '^%USERPROFILE%', $p.FullName.Replace('$', '$$')
             if (-not $v -or $v -like '%*') { continue }
-            if ($v.StartsWith($live, 'OrdinalIgnoreCase')) { $moved += $v.Substring($live.Length).TrimEnd('\') }
+            if ($v.StartsWith($live, 'OrdinalIgnoreCase')) {
+                $rel = $v.Substring($live.Length).TrimEnd('\'); $moved += $rel; $own = "Users\$($p.Name)"
+                # Only a folder that is clearly this person's takes the place of the usual one: not C: itself, a whole user folder, another person's, or another main folder.
+                if (-not $rel -or $rel -eq 'Users' -or ($rel -like 'Users\*' -and -not $rel.StartsWith("$own\", 'OrdinalIgnoreCase')) -or $rel -like 'Users\*\AppData*' -or $rel -in @($known.Values | ForEach-Object { "$own\$_" }) -or $rel -in @($folders | ForEach-Object { $_.From }) -or -not (Test-Path -LiteralPath $v)) { continue }
+                $to = ($homes | Where-Object From -eq $own).To
+                $folders += [pscustomobject]@{ From = $rel; To = "$to\$($known[$n])"; Usual = "$own\$($known[$n])"; Old = "$to\$($known[$n]) (old, not in use)" }
+            }
             elseif (-not ($roots | Where-Object { $v.StartsWith($_.Live, 'OrdinalIgnoreCase') })) { [void]$Notes.Add("The '$n' folder of $($p.Name) lives at $v, which was NOT backed up.") }
         }
     }
@@ -178,7 +184,7 @@ try {
     $scan = New-Object HonestBackup.Scanner
     foreach ($r in $roots) {
         $s = New-Object HonestBackup.Source; $s.Name = [string]$r.Name; $s.Live = $r.Live; $s.RoboRoot = $r.Live; $s.System = $r.Live -eq $live
-        if ($s.System) { foreach ($h in $homes) { $s.AddHome($h.From, $h.To) } }
+        if ($s.System) { foreach ($h in $homes) { $s.AddHome($h.From, $h.To) }; foreach ($h in $folders) { $s.AddFolder($h.From, $h.To); $s.AddFolder($h.Usual, $h.Old) } }
         $snap = New-Snapshot $r.Drive $guard
         if ($snap) { $below = $r.Live.Substring(3); $s.Snap = $snap.Device + $below; $s.RoboRoot = Join-Path $snap.Link $below; Good "$($r.Drive) frozen, so files in use are copied too." }
         else { [void]$Notes.Add("$($r.Drive) was copied without a snapshot. Files that were open may be listed as problems.") }
@@ -187,7 +193,7 @@ try {
     $rules = Get-MainRules $chosen $moved $Quick
     $scan.MainOnly = $Quick
     $scan.SetMain($rules.Main, $rules.Extra, $GameFolders)
-    $scan.SetMedia($rules.Media, $MediaTypes)
+    $scan.SetMedia($rules.Media, $MediaTypes); $scan.SetOld([string[]]@($folders | ForEach-Object { $_.Usual }))
     $scan.SetRules($SkipFolders, $DataOnlyFolders, $KeepFolders, $SkipFiles, $DataTypes, $(if ($SourceRoot) { $Destination } else { $null }))
     Watch-Worker $scan 0 { 0 } { '{0:N0} files, {1} ' -f $scan.Count, (Size $scan.Bytes) }
     if (-not $Quick) { Select-Extras $people }
@@ -218,6 +224,7 @@ try {
     }
     if ($scan.Links.Count -le 3) { foreach ($l in $scan.Links) { [void]$Notes.Add("$($l.Path) is a link to another location. Check that the real folder was backed up.") } }
     else { [void]$Notes.Add("$($scan.Links.Count) links to other locations were not followed. Check that the real folders were backed up. See Reports\Links.csv.") }
+    $clash = [HonestBackup.Util]::Clash($scan.Files); if ($clash) { Die "Two files would get the same place in the backup: $clash. Nothing was copied." }
     if (-not $scan.Count) { Die 'No files were found to back up.' }
 
     # ---------------------------------------------------------------- where to, and does it fit?
