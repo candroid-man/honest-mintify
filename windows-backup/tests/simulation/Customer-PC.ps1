@@ -108,7 +108,9 @@ Check 'settings are back at the end' ((State) -eq $clean)
 
 Write-Host ('robocopy was started {0} times in all' -f @(Select-String -Path "$folder\Reports\Copy log.txt" -Pattern '^> robocopy').Count)
 Write-Host '=== is it all there?'
-$f = "$folder\Files\C\Users"; $all = $r -join "`n"
+Check 'File Explorer would show a folder per person, and no C folder' (@(Get-ChildItem "$folder\Files").Name -contains 'margaret' -and @(Get-ChildItem "$folder\Files").Name -notcontains 'C')
+Check 'nothing in the backup is hidden' (-not (Get-ChildItem "$folder\Files", "$folder\Other files" -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]'Hidden, System' }))
+$f = "$folder\Files"; $all = $r -join "`n"
 Check "every one of Margaret's files is in the backup, checked separately" ((Py "$here\files.py" check "$f\margaret" "$work\margaret.json") -eq 0)
 Check "every one of Dave's files is in the backup, checked separately" ((Py "$here\files.py" check "$f\dave" "$work\dave.json") -eq 0)
 $pst.Close(); Check 'open Outlook file is whole' ((Get-FileHash "$f\margaret\Documents\Outlook.pst").Hash -eq (Get-FileHash "$m\Documents\Outlook.pst").Hash)
@@ -125,9 +127,8 @@ Write-Host '=== pack for the other machines'
 @'
 <?xml version="1.0"?><WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1"><name>Smith Home</name><SSIDConfig><SSID><hex>536D69746820486F6D65</hex><name>Smith Home</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>made up pass</keyMaterial></sharedKey></security></MSM></WLANProfile>
 '@ | Set-Content "$folder\Wi-Fi\Wi-Fi-Smith Home.xml" -Encoding UTF8
-Get-ChildItem "$folder\Files" -Directory | Where-Object Name -ne 'C' | Remove-Item -Recurse -Force
 Copy-Item "$work\margaret.json", "$work\dave.json" "$folder\"
-$parts = @('Files\C\Users\margaret', 'Files\C\Users\dave', 'Browsers', 'Reports', 'Wi-Fi', 'Restore tools', 'SHA256SUMS.txt', 'margaret.json', 'dave.json') + @((Get-ChildItem "$folder\RESULT*").Name)
+$parts = @('Files\margaret', 'Files\dave', 'Other files\C\Users\margaret\AppData\Roaming\Mozilla', 'Browsers', 'Reports', 'Wi-Fi', 'Restore tools', 'SHA256SUMS.txt', 'margaret.json', 'dave.json') + @((Get-ChildItem "$folder\RESULT*").Name)
 Check 'packed' ((Py "$here\ship.py" pack $folder "$env:GITHUB_WORKSPACE\sim.tar.gz" @parts) -eq 0)
 [CloudFiles]::Unregister("$m\OneDrive")
 Write-Host "`n$fails failed"; exit [int]($fails -gt 0)

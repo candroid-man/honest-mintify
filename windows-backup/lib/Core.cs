@@ -66,13 +66,14 @@ namespace HonestBackup
 
     public class Entry
     {
-        public string Rel;      // "C\Users\bob\Documents\a.txt" - same path under Files\ on the backup
+        public string Rel;      // "C\Users\bob\Documents\a.txt" - where it is on the PC
         public Source Src;
         public long Size;
         public string Hash;     // SHA-256, set once source and copy agree
         public string Error;
         public Extra Extra;     // null for what is always saved
         public bool Vanished;   // deleted by Windows or an app while the backup was running
+        public string Dest { get { return Src.Map(Rel.Substring(Src.Name.Length + 1)); } }    // where it goes on the backup
         internal string A, B, ErrA, ErrB;
         internal bool GoneA;
     }
@@ -85,18 +86,45 @@ namespace HonestBackup
 
     public class Source
     {
-        public string Name;     // folder name under Files\, normally the drive letter
+        public string Name;     // the drive letter, also its folder name under Other files\
         public string Live;     // "C:\"
         public string Snap;     // same folder inside the shadow copy, or null
         public bool System;     // the Windows drive, where only the main folders are saved unless asked
         public string RoboRoot; // what robocopy reads from (snapshot link, or Live)
         internal string LiveLong { get { return Util.Long(Live); } }
+
+        // A person's folder goes straight into Files\ (Files\Desktop, Files\Documents), or Files\name when there are several people.
+        // Their app settings and everything from elsewhere go to Other files\, under the path they had.
+        List<string[]> homes = new List<string[]>();
+        public void AddHome(string from, string to) { Add(from, to, "AppData\\"); }
+        // Desktop, Documents and so on that were moved, such as into OneDrive, still go to Files\Desktop. The deepest folder wins.
+        public void AddFolder(string from, string to) { Add(from, to, null); }
+        void Add(string from, string to, string except)
+        {
+            homes.Add(new string[] { from, to, except });
+            homes.Sort(delegate(string[] a, string[] b) { return b[0].Length.CompareTo(a[0].Length); });
+        }
+        public string Map(string rel)
+        {
+            foreach (string[] h in homes)
+            {
+                if (string.Equals(rel, h[0], StringComparison.OrdinalIgnoreCase)) return h[1];
+                if (!rel.StartsWith(h[0] + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                string below = rel.Substring(h[0].Length + 1);
+                if (h[2] == null || !(below + "\\").StartsWith(h[2], StringComparison.OrdinalIgnoreCase)) return h[1] + "\\" + below;
+            }
+            return "Other files\\" + Name + (rel == "" ? "" : "\\" + rel);
+        }
     }
 
     // Live: synced cloud files that are fully on this PC. They are read from the running drive and
     // without backup mode, which would try to copy the cloud marker instead of just the contents.
     // A folder outside the main ones. It is measured and shown, and only saved when someone asks for it.
-    public class Extra { public string Path; public long Bytes, Count, Folders, Unread; public bool Keep; }
+    public class Extra { public string Path; public long Bytes, Count, Folders, Unread; public bool Keep;
+        public bool Media;      // Pictures, Music or Videos: Keep turns off when there is no media in it
+        internal bool Any;      // every file counts: an old Desktop that was moved, dropped only when empty
+        public string Sample;   // one of the files in it
+    }
 
     public class Job { public Source Src; public Extra Extra; public string Rel; public bool Recurse, Live; public List<string> Names; }
 
@@ -251,7 +279,7 @@ namespace HonestBackup
         {
             long sum = 0; AttrData d;
             foreach (Entry e in files)
-                if (GetFileAttributesExW(Long(destFiles + "\\" + e.Rel), 0, out d) && (((long)d.SizeHigh << 32) | d.SizeLow) == e.Size)
+                if (GetFileAttributesExW(Long(destFiles + "\\" + e.Dest), 0, out d) && (((long)d.SizeHigh << 32) | d.SizeLow) == e.Size)
                     sum += (e.Size + cluster - 1) / cluster * cluster;
             return sum;
         }
@@ -262,8 +290,41 @@ namespace HonestBackup
             using (StreamWriter w = new StreamWriter(path, false, new UTF8Encoding(false)))
             {
                 w.NewLine = "\n";
-                foreach (Entry e in files) if (e.Hash != null) w.WriteLine(e.Hash + " *Files/" + e.Rel.Replace('\\', '/'));
+                foreach (Entry e in files) if (e.Hash != null) w.WriteLine(e.Hash + " *" + e.Dest.Replace('\\', '/'));
             }
+        }
+
+        // Hidden and system files show up on the backup, so nothing seems to be missing from it. The PC is not touched.
+        public static void Unhide(string longPath)
+        {
+            IntPtr d = Marshal.AllocHGlobal(600); List<string> subs = new List<string>();
+            try
+            {
+                IntPtr h = Native.FindFirstFileExW(longPath + "\\*", 1, d, 0, IntPtr.Zero, 2);
+                if (h == new IntPtr(-1)) return;
+                try
+                {
+                    do
+                    {
+                        string name = Marshal.PtrToStringUni(new IntPtr(d.ToInt64() + 44)); uint attr = (uint)Marshal.ReadInt32(d, 0);
+                        if (name == "." || name == "..") continue;
+                        uint plain = attr & 0x21;     // read-only and archive stay
+                        if ((attr & 6) != 0) Native.SetFileAttributesW(longPath + "\\" + name, plain == 0 ? 0x80 : plain);
+                        if ((attr & 0x410) == 0x10) subs.Add(name);
+                    } while (Native.FindNextFileW(h, d));
+                }
+                finally { Native.FindClose(h); }
+            }
+            finally { Marshal.FreeHGlobal(d); }
+            foreach (string s in subs) Unhide(longPath + "\\" + s);
+        }
+
+        // Two files must never end up as one. Returns the first clash, or null.
+        public static string Clash(List<Entry> files)
+        {
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Entry e in files) if (!seen.Add(e.Dest)) return e.Rel;
+            return null;
         }
 
         // Biggest folders, for when the backup will not fit.
@@ -330,14 +391,63 @@ namespace HonestBackup
             return sum;
         }
 
+        void Recount()
+        {
+            Bytes = LargestFile = 0; Count = Files.Count;
+            foreach (Entry e in Files) { Bytes += e.Size; if (e.Size > LargestFile) LargestFile = e.Size; }
+        }
+
+        static string Parent(string p) { int i = p.LastIndexOf('\\'); return i < 0 ? "" : p.Substring(0, i); }
+        static bool Covers(Job j, Entry e, string dir)
+        {
+            if (j.Src != e.Src) return false;
+            if (string.Equals(j.Rel, dir, StringComparison.OrdinalIgnoreCase)) return true;
+            return j.Recurse && (j.Rel == "" || dir.StartsWith(j.Rel + "\\", StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Takes files out of the backup, and splits the robocopy jobs that would have copied them.
+        public void Remove(List<Dup> dups)
+        {
+            HashSet<Entry> gone = new HashSet<Entry>(); foreach (Dup d in dups) gone.Add(d.Copy);
+            Files.RemoveAll(delegate(Entry e) { return gone.Contains(e); });
+            List<Job> todo = new List<Job>();
+            foreach (Job j in Jobs)
+            {
+                // every folder between the job's top and a dropped file has to be copied by name
+                HashSet<string> named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Entry e in gone)
+                {
+                    string dir = Parent(e.Rel.Substring(e.Src.Name.Length + 1)); if (!Covers(j, e, dir)) continue;
+                    while (named.Add(dir) && !string.Equals(dir, j.Rel, StringComparison.OrdinalIgnoreCase)) dir = Parent(dir);
+                }
+                if (named.Count == 0) { todo.Add(j); continue; }
+                Dictionary<string, List<string>> names = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> whole = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Entry e in Files)
+                {
+                    string p = e.Rel.Substring(e.Src.Name.Length + 1), dir = Parent(p); if (!Covers(j, e, dir)) continue;
+                    if (named.Contains(dir))
+                    {
+                        List<string> l; if (!names.TryGetValue(dir, out l)) names[dir] = l = new List<string>();
+                        l.Add(p.Substring(dir == "" ? 0 : dir.Length + 1)); continue;
+                    }
+                    while (!named.Contains(Parent(dir))) dir = Parent(dir);
+                    whole.Add(dir);
+                }
+                foreach (KeyValuePair<string, List<string>> n in names) { Job k = Like(j, n.Key); k.Names = n.Value; todo.Add(k); }
+                foreach (string w in whole) { Job k = Like(j, w); k.Recurse = true; todo.Add(k); }
+            }
+            Jobs = todo; Recount();
+        }
+        static Job Like(Job j, string rel) { Job k = new Job(); k.Src = j.Src; k.Extra = j.Extra; k.Live = j.Live; k.Rel = rel; return k; }
+
         // Drops every extra that was not marked Keep. Each one has its own robocopy jobs, so nothing else is touched.
         public void DropExtras()
         {
             Files.RemoveAll(delegate(Entry e) { return Out(e.Extra); }); Jobs.RemoveAll(delegate(Job j) { return Out(j.Extra); });
             foreach (List<Skip> l in new List<Skip>[] { CloudOnly, Skipped, Links, Problems }) l.RemoveAll(delegate(Skip k) { return Out(k.Extra); });
-            Bytes = LargestFile = 0; Count = Files.Count;
-            foreach (Entry e in Files) { Bytes += e.Size; if (e.Size > LargestFile) LargestFile = e.Size; }
-            foreach (Extra x in Extras) if (!x.Keep) { Folders -= x.Folders; if (x.Count + x.Unread > 0) Skipped.Add(new Skip(x.Path, "not a main folder, and not added", x.Bytes)); }
+            Recount();
+            foreach (Extra x in Extras) if (!x.Keep) { Folders -= x.Folders; if (x.Count + x.Unread > 0) Skipped.Add(new Skip(x.Path, x.Media ? "no pictures, music or videos in it" : "not a main folder, and not added", x.Bytes)); }
         }
         // Quick copy: extras are not even measured, except on the way to a main folder that was moved into one.
         public bool MainOnly;
@@ -354,6 +464,12 @@ namespace HonestBackup
             foreach (string m in extra) extraDirs.Add(Rule(m));
             foreach (string m in games) gameDirs.Add(Rule(m));
         }
+        // Folders that are only worth saving when there is media in them.
+        public void SetMedia(string[] dirs, string[] exts) { foreach (string m in dirs) mediaDirs.Add(Rule(m)); foreach (string e in exts) mediaExt.Add(e); }
+        public void SetOld(string[] dirs) { foreach (string m in dirs) oldDirs.Add(Rule(m)); }
+        List<Regex> oldDirs = new List<Regex>();
+        List<Regex> mediaDirs = new List<Regex>(); HashSet<string> mediaExt = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         List<Regex> mainDirs = new List<Regex>(), extraDirs = new List<Regex>(), gameDirs = new List<Regex>();
 
         List<Regex> skipDirs = new List<Regex>(), dataOnly = new List<Regex>(), keepDirs = new List<Regex>(), skipFiles = new List<Regex>();
@@ -440,6 +556,7 @@ namespace HonestBackup
                         if (link)
                         {
                             clean = false;
+                            if (x != null && x.Media && (attr & 6) != 6) x.Keep = true;   // the media may be behind this link
                             // Windows' own compatibility links are hidden + system; people's are not.
                             if ((attr & 6) != 6 && !onlyData && !(isDir && Hit(skipDirs, r)))
                                 Add(Links, x, s.Live + r, "link to another location; contents not followed", 0);
@@ -447,10 +564,13 @@ namespace HonestBackup
                         }
                         if (isDir) { subs.Add(name); if (!seen.Add(name)) Dup(s, r, x); continue; }
                         if (tag == 0x8000001B) { clean = false; continue; } // app launch alias, no data
+                        if (string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "thumbs.db", StringComparison.OrdinalIgnoreCase)) continue; // folder icons; robocopy /XF skips them too
+                        if (x != null && x.Media) { if (x.Any || mediaExt.Contains(Path.GetExtension(name))) x.Keep = true; else if (x.Sample == null) x.Sample = name; }
                         if (Hit(skipFiles, r)) { clean = false; Add(Skipped, x, s.Live + r, "Windows system file", size); continue; }
                         if (onlyData && !dataExt.Contains(Path.GetExtension(name))) continue;
                         if (IsCloudOnly(attr, tag))
                         {
+                            if (x != null && x.Media) x.Keep = true;
                             Add(CloudOnly, x, s.Live + r, "online-only", size);
                             if ((attr & 0x1000) == 0) clean = false; // robocopy /XA:O would not catch it
                             continue;
@@ -483,8 +603,11 @@ namespace HonestBackup
                 Extra sub_x = x;
                 if (s.System && Hit(mainDirs, r)) sub_x = null;
                 else if ((s.System && Hit(extraDirs, r)) || Hit(gameDirs, r)) { sub_x = new Extra(); sub_x.Path = s.Live + r; Extras.Add(sub_x); }
-                if (MainOnly && sub_x != null && !OnTheWay(r)) { clean = false; continue; }
+                Extra box = null;
+                if (s.System && sub_x == null && (Hit(mediaDirs, r) || Hit(oldDirs, r))) { box = sub_x = new Extra(); box.Path = s.Live + r; box.Media = true; box.Any = !Hit(mediaDirs, r); }
+                if (MainOnly && sub_x != null && !sub_x.Media && !OnTheWay(r)) { clean = false; continue; }
                 if (sub_x != x) clean = false;     // copied on its own, so it can be dropped on its own
+                if (!string.Equals(s.Map(r), s.Map(rel) + "\\" + sub, StringComparison.OrdinalIgnoreCase)) clean = false;   // goes somewhere else on the backup
                 bool only = !keep && (onlyData || Hit(dataOnly, r));
                 if (only && !onlyData) Add(Skipped, x, s.Live + r, "installed programs: only document-type files kept", 0);
                 List<Job> mine = new List<Job>();
@@ -496,10 +619,13 @@ namespace HonestBackup
                     else if (its != Side.Either && its != side) clean = false; // snapshot and live parts are copied separately
                 }
                 else { clean = false; below.AddRange(mine); }
+                if (box != null && box.Unread > 0) box.Keep = true;
+                if (box != null && !box.Keep) Extras.Add(box);
             }
             if (clean) return true;
-            if (ownClean) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Extra = x; j.Live = live; jobs.Add(j); }
-            else if (names.Count > 0) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Extra = x; j.Names = names; j.Live = live; jobs.Add(j); }
+            if (names.Count == 0) { }     // no loose files here
+            else if (ownClean) { Job j = new Job(); j.Src = s; j.Rel = rel; j.Extra = x; j.Live = live; jobs.Add(j); }
+            else { Job j = new Job(); j.Src = s; j.Rel = rel; j.Extra = x; j.Names = names; j.Live = live; jobs.Add(j); }
             jobs.AddRange(below);
             return false;
         }
@@ -511,6 +637,68 @@ namespace HonestBackup
             Add(Problems, x, s.Live + r, "two items here differ only by upper/lower case; copy this folder by hand", 0);
             if (x != null) x.Unread++;
         }
+    }
+
+    public class Dup { public Entry Copy, Saved; public string Hash; public string Path { get { return Copy.Src.Live + Copy.Rel.Substring(Copy.Src.Name.Length + 1); } } }
+
+    // OneDrive often holds a second copy of what is in the user folder. A file in it is dropped only when one with the
+    // same name is being saved from the user folder and both have exactly the same contents. Otherwise both are kept.
+    public class Deduper : Worker
+    {
+        public Scanner Scan; public string[] Homes;   // "Users\ann"
+        public string[] Real;                         // Desktop, Documents... that Windows moved into OneDrive: always saved
+        public List<Dup> Found = new List<Dup>(); public long BytesRead, Saved;
+
+        static bool Under(string p, string dir) { return p.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase); }
+        static string Below(Entry e) { return e.Rel.Substring(e.Src.Name.Length + 1); }
+
+        string HashOf(Entry e)
+        {
+            int err; string h = null; Action<int> tick = delegate(int n) { BytesRead += n; if (Stopping) throw new OperationCanceledException(); };
+            Current = e.Rel;
+            if (e.Src.Snap != null) h = Util.Hash(e.Src.Snap + Below(e), false, tick, out err);
+            return h ?? Util.Hash(e.Src.LiveLong + Below(e), false, tick, out err);
+        }
+
+        protected override void Run() { try { Find(); } catch (OperationCanceledException) { } }
+
+        void Find()
+        {
+            foreach (string home in Homes)
+            {
+                Dictionary<string, List<Entry>> own = new Dictionary<string, List<Entry>>(StringComparer.OrdinalIgnoreCase); List<Entry> cloud = new List<Entry>();
+                foreach (Entry e in Scan.Files)
+                {
+                    if (!e.Src.System || e.Size == 0) continue;
+                    string p = Below(e);
+                    if (!Under(p, home) || Under(p, home + "\\AppData")) continue;
+                    string rest = p.Substring(home.Length + 1);
+                    if (rest.IndexOf('\\') > 0 && rest.StartsWith("OneDrive", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool real = false; foreach (string r in Real) if (Under(p, r)) real = true;
+                        if (!real) cloud.Add(e);
+                        continue;
+                    }
+                    string k = Key(e); List<Entry> l;
+                    if (!own.TryGetValue(k, out l)) own[k] = l = new List<Entry>();
+                    l.Add(e);
+                }
+                Dictionary<Entry, string> hashes = new Dictionary<Entry, string>();
+                foreach (Entry e in cloud)
+                {
+                    List<Entry> l; if (!own.TryGetValue(Key(e), out l)) continue;
+                    string h = HashOf(e); if (h == null) continue;      // unreadable: leave it to the copy, which reports it
+                    foreach (Entry o in l)
+                    {
+                        string g; if (!hashes.TryGetValue(o, out g)) hashes[o] = g = HashOf(o);
+                        if (g != h) continue;
+                        Dup d = new Dup(); d.Copy = e; d.Saved = o; d.Hash = h; Found.Add(d); Saved += e.Size; break;
+                    }
+                }
+            }
+            if (Found.Count > 0) Scan.Remove(Found);
+        }
+        static string Key(Entry e) { return e.Size + "|" + e.Rel.Substring(e.Rel.LastIndexOf('\\') + 1); }
     }
 
     public class Copier : Worker
@@ -601,13 +789,14 @@ namespace HonestBackup
         {
             if (Stopping) return;
             string src = (j.Live ? j.Src.Live : j.Src.RoboRoot).TrimEnd('\\') + "\\" + j.Rel;
-            string dst = DestFiles.TrimEnd('\\') + "\\" + j.Src.Name + (j.Rel == "" ? "" : "\\" + j.Rel);
+            string dst = DestFiles.TrimEnd('\\') + "\\" + j.Src.Map(j.Rel);
             // /B       backup mode, reads files the customer locked down
             // /XA:OE   online-only files stay in the cloud; EFS files are copied decrypted afterwards
+            // /A-:SH   nothing on the backup is hidden
             // /XJ      do not follow links (would loop or copy twice)
             // /R:1 /W:1  one quick retry; the verifier tries again itself
             string args = Q(src) + " " + Q(dst) + names + (j.Recurse ? " /E" : " /LEV:1")
-                + (j.Live ? "" : " /B") + " /COPY:DAT /DCOPY:T /XA:OE /XJ /R:1 /W:1 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS";
+                + (j.Live ? "" : " /B") + " /COPY:DAT /DCOPY:T /A-:SH /XA:OE /XF desktop.ini thumbs.db /XJ /R:1 /W:1 /MT:" + Threads + " /BYTES /FP /NC /NDL /NP /NJH /NJS";
             log.WriteLine("> robocopy " + args);
             ProcessStartInfo si = new ProcessStartInfo(RoboExe, args);
             si.UseShellExecute = false; si.CreateNoWindow = true; si.RedirectStandardOutput = true; 
@@ -657,7 +846,7 @@ namespace HonestBackup
         public List<Entry> Files; public string DestFiles;
         public long BytesA, BytesB; public int Ok, Bad, Recopied, Vanished; public volatile bool Repairing;
 
-        string DestOf(Entry e) { return Util.Long(DestFiles.TrimEnd('\\') + "\\" + e.Rel); }
+        string DestOf(Entry e) { return Util.Long(DestFiles.TrimEnd('\\') + "\\" + e.Dest); }
         static string Below(Entry e) { return e.Rel.Substring(e.Src.Name.Length + 1); }
 
         void HashSource(Entry e, Action<int> tick)
