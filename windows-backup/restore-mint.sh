@@ -28,13 +28,27 @@ SUMS="$BACKUP/SHA256SUMS.txt"
 
 section "Whose files?"
 shopt -s nullglob dotglob
-homes=(); for d in "$BACKUP"/Files/*/Users/*/; do d="${d%/}"; [[ "${d##*/}" == Public ]] || homes+=("$d"); done
+# Reports/People.txt says whose folders are in Files. Backups made before it existed have Files/C/Users/name instead.
+declare -A folder app; homes=(); TOP=Files
+if [[ -f "$BACKUP/Reports/People.txt" ]]; then
+  TOP="Other files"
+  while IFS=$'\t' read -r w to; do
+    [[ -n "$w" ]] || continue
+    n="${w##*\\}"; f="$BACKUP/${to//\\//}"; [[ -d "$f" ]] || continue
+    homes+=("$n"); folder["$n"]="$f"; app["$n"]="$BACKUP/$TOP/C/Users/$n/AppData"
+    for a in "$BACKUP/$TOP"/*/Users/"$n"/AppData; do app["$n"]="$a"; done
+  done < <(tr -d '\r' < "$BACKUP/Reports/People.txt")
+fi
+for d in "$BACKUP/$TOP"/*/Users/*/; do
+  d="${d%/}"; n="${d##*/}"
+  [[ "$n" == Public || -n "${folder["$n"]:-}" ]] || { homes+=("$n"); folder["$n"]="$d"; app["$n"]="$d/AppData"; }
+done
 ((${#homes[@]})) || die "No user folders in this backup."
-choose "Restore whose files?" "${homes[@]}"; FROM="$PICK"
+choose "Restore whose files?" "${homes[@]}"; WHO="$PICK"; FROM="${folder["$WHO"]}"; APP="${app["$WHO"]}"
 DESK="$(xdg-user-dir DESKTOP 2>/dev/null || true)"     # follows the Mint language
 [[ -n "$DESK" && "${DESK%/}" != "${HOME%/}" ]] || DESK="$HOME/Desktop"
 OLD="$DESK/OLD FILES"
-printf '  %s  ->  %s\n' "${FROM##*/}" "$OLD"
+printf '  %s  ->  %s\n' "$WHO" "$OLD"
 ask "Start?" || exit 0
 
 section "Copying"
@@ -65,7 +79,7 @@ else
 fi
 
 section "Firefox"
-ff=(); for p in "$FROM"/AppData/Roaming/Mozilla/Firefox/Profiles/*/; do [[ -f "$p/places.sqlite" || -f "$p/logins.json" ]] && ff+=("${p%/}"); done
+ff=(); for p in "$APP"/Roaming/Mozilla/Firefox/Profiles/*/; do [[ -f "$p/places.sqlite" || -f "$p/logins.json" ]] && ff+=("${p%/}"); done
 if ((${#ff[@]})) && ask "Restore Firefox bookmarks and passwords?"; then
   choose "Which profile?" "${ff[@]}"; SRC="$PICK"
   INI=''
@@ -134,8 +148,6 @@ fi
 
 section "Not restored automatically"
 echo "App settings (AppData), if you saved them, stay in the backup, along with:"
-for d in "${FROM%/Users/*}"/* "$BACKUP"/Files/*; do
-  [[ "${d##*/}" == Users || "$d" == "${FROM%/Users/*}" ]] || echo "  $d"
-done
+for d in "$BACKUP/$TOP"/*/* "$BACKUP/$TOP"/*/Users/Public; do [[ "${d##*/}" == Users || ! -e "$d" ]] || echo "  $d"; done
 echo "What each old program becomes on Mint: $BACKUP/Reports/Apps.csv"
 exit $STATUS

@@ -35,10 +35,23 @@ function Restore-Firefox([string]$From) {
 try {
     Say "`n  Honest Repair - restore to Windows`n" Cyan
     if (-not (Test-Path -LiteralPath (Join-Path $Backup 'SHA256SUMS.txt'))) { Die "$Backup is not a finished backup." }
+    $Backup = (Get-Item -LiteralPath $Backup).FullName.TrimEnd('\')
     Import-Core
     [HonestBackup.KeepAwake]::Start()
 
-    $homes = @(Get-ChildItem -Path (Join-Path $Backup 'Files\*\Users\*') -Directory -Force | Where-Object { $_.Name -ne 'Public' -and (-not $User -or $_.Name -eq $User) })
+    # Reports\People.txt says whose folders are in Files. Backups made before it existed have Files\C\Users\name instead.
+    $list = Join-Path $Backup 'Reports\People.txt'; $homes = @(); $top = 'Files'
+    if (Test-Path -LiteralPath $list) {
+        $top = 'Other files'
+        foreach ($l in [IO.File]::ReadAllLines($list) | Where-Object { $_ }) {
+            $w, $to = $l -split "`t"
+            $homes += [pscustomobject]@{ Name = Split-Path $w -Leaf; Folder = Join-Path $Backup $to; App = Join-Path $Backup "Other files\*\$w\AppData" }
+        }
+    }
+    foreach ($h in Get-ChildItem -Path (Join-Path $Backup "$top\*\Users\*") -Directory -Force -ErrorAction SilentlyContinue) {
+        if ($h.Name -ne 'Public' -and $h.Name -notin @($homes | ForEach-Object { $_.Name })) { $homes += [pscustomobject]@{ Name = $h.Name; Folder = $h.FullName; App = Join-Path $h.FullName 'AppData' } }
+    }
+    $homes = @($homes | Where-Object { (-not $User -or $_.Name -eq $User) -and (Test-Path -LiteralPath $_.Folder) })
     if (-not $homes) { Die 'No user folders in this backup.' }
     Section 'Whose files?'
     if (-not $Desktop) { $Desktop = if ($TargetProfile -eq $env:USERPROFILE) { [Environment]::GetFolderPath('Desktop') } else { Join-Path $TargetProfile 'Desktop' } }
@@ -60,7 +73,7 @@ try {
     [void](New-Item -ItemType Directory -Force $old)
     Remove-Item -LiteralPath (Join-Path $old 'Restore problems.txt') -ErrorAction SilentlyContinue
     Set-Content -LiteralPath $marker 'The restore was cut off. Run Start-Restore.cmd again.'
-    robocopy $from.FullName $old /E /COPY:DAT /DCOPY:T $keep /XJ /XD (Join-Path $from.FullName 'AppData') /XF desktop.ini 'ntuser.*' /XX /R:2 /W:2 /MT:8 /NJH /NJS /NDL /NP
+    robocopy $from.Folder $old /E /COPY:DAT /DCOPY:T $keep /XJ /XD (Join-Path $from.Folder 'AppData') /XF desktop.ini 'ntuser.*' /XX /R:2 /W:2 /MT:8 /NJH /NJS /NDL /NP
     if ($LASTEXITCODE -ge 8) { Warn 'Some files did not copy. The check below will name them.' }
     Remove-Item -LiteralPath $marker
     if ($shortcut) {
@@ -70,8 +83,7 @@ try {
 
     Section 'Checking'
     $check = New-Object HonestBackup.ListChecker
-    $drive = $from.Parent.Parent.Name
-    $prefix = "Files/$drive/Users/$($from.Name)/"
+    $prefix = $from.Folder.Substring($Backup.Length + 1).Replace('\', '/') + '/'
     foreach ($l in [IO.File]::ReadLines((Join-Path $Backup 'SHA256SUMS.txt'))) {
         $p = $l.Substring(66)
         if (-not $p.StartsWith($prefix)) { continue }
@@ -87,7 +99,7 @@ try {
     } else { Good ('All {0:N0} restored files match the backup.' -f $check.Paths.Count) }
 
     Section 'Browsers'
-    $ff = @(Get-ChildItem -LiteralPath (Join-Path $from.FullName 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'places.sqlite') })
+    $ff = @(Get-ChildItem -Path (Join-Path $from.App 'Roaming\Mozilla\Firefox\Profiles\*') -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'places.sqlite') })
     if ($ff -and (Ask 'Restore the Firefox profile (bookmarks, passwords, add-ons)?' $true)) {
         $one = if ($ff.Count -eq 1) { $ff[0] } else { Pick 'Which profile?' $ff { param($d) "$($d.Name), last used $((Get-Item -LiteralPath (Join-Path $d.FullName 'places.sqlite')).LastWriteTime)" } }
         Restore-Firefox $one.FullName
@@ -107,8 +119,7 @@ try {
 
     Section 'Not restored automatically'
     Say '   App settings (AppData), if you saved them, stay in the backup. Also look at:'
-    Get-ChildItem -LiteralPath (Join-Path $Backup "Files\$drive") -Force | Where-Object { $_.Name -ne 'Users' } | ForEach-Object { Say "     $($_.FullName)" }
-    Get-ChildItem -LiteralPath (Join-Path $Backup 'Files') -Directory -Force | Where-Object Name -ne $drive | ForEach-Object { Say "     $($_.FullName)" }
+    Get-ChildItem -Path (Join-Path $Backup "$top\*\*"), (Join-Path $Backup "$top\*\Users\Public") -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Users' -and $_.Parent.Name -ne 'Public' } | ForEach-Object { Say "     $($_.FullName)" }
     if (Test-Path -LiteralPath (Join-Path $Backup 'Reports\winget-apps.json')) { Say "   Reinstall apps: winget import -i `"$(Join-Path $Backup 'Reports\winget-apps.json')`" --ignore-unavailable" }
     if ($Unattended) { exit [int]($check.Failed.Count -gt 0) }
 }

@@ -41,12 +41,21 @@ $DataTypes       = '.doc', '.docx', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '
                    '.mdb', '.accdb', '.dbf', '.fdb', '.mdf', '.ldf', '.qbw', '.qbb', '.qbm', '.qdf', '.tax', '.bak', '.jpg', '.jpeg', '.heic',
                    '.mp4', '.mov', '.mp3', '.sav', '.save'
 
-$SkipFiles  = 'pagefile.sys', 'swapfile.sys', 'hiberfil.sys', 'DumpStack.log', 'DumpStack.log.tmp', 'bootmgr', 'BOOTNXT'
+$SkipFiles  = 'pagefile.sys', 'swapfile.sys', 'hiberfil.sys', 'DumpStack.log', 'DumpStack.log.tmp', 'bootmgr', 'BOOTNXT', 'Users\*\ntuser.*'
+# desktop.ini and thumbs.db (folder icons) are skipped everywhere.
 
 # Always saved from the folder of each person on the PC, along with loose files in it.
 $MainFolders = 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'Favorites', 'Contacts', '3D Objects',
                'OneDrive*', 'Dropbox*', 'Google Drive*', 'My Drive*', 'iCloudDrive', 'iCloudPhotos', 'iCloud Photos', 'Creative Cloud Files*', 'Box', 'MEGA*', 'Nextcloud', 'Proton Drive',
                'AppData\Roaming\Mozilla\Firefox'     # the only way to carry Firefox passwords over
+
+# These are only saved when there is media in them. Without any, they are named in the result if they hold other files.
+$MediaFolders = 'Pictures', 'Music', 'Videos'
+$MediaTypes   = '.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.gif', '.bmp', '.tif', '.tiff', '.webp', '.heic', '.heif', '.avif', '.jxl', '.svg', '.psd', '.psb', '.ai', '.xcf', '.pspimage', '.ico',
+                '.raw', '.dng', '.cr2', '.cr3', '.crw', '.nef', '.nrw', '.arw', '.srf', '.sr2', '.orf', '.rw2', '.raf', '.pef', '.srw', '.x3f', '.3fr', '.rwl', '.lrcat', '.lrlibrary',
+                '.mp3', '.m4a', '.m4b', '.m4p', '.aac', '.wma', '.wav', '.flac', '.alac', '.ogg', '.oga', '.opus', '.aif', '.aiff', '.aifc', '.ape', '.wv', '.mka', '.mpc', '.amr', '.mid', '.midi', '.dsf', '.dff', '.cda', '.aa', '.aax', '.m3u', '.m3u8', '.pls', '.wpl', '.itl',
+                '.mp4', '.m4v', '.mov', '.qt', '.avi', '.wmv', '.asf', '.mkv', '.webm', '.flv', '.f4v', '.mpg', '.mpeg', '.mpe', '.m2v', '.mts', '.m2ts', '.ts', '.tod', '.mod', '.vob', '.ifo', '.iso', '.3gp', '.3g2', '.ogv', '.divx', '.dv', '.rm', '.rmvb', '.dvr-ms', '.wtv', '.mxf', '.insv', '.lrv', '.360',
+                '.aup', '.aup3', '.als', '.flp', '.cpr', '.ptx', '.wlmp', '.mswmm', '.prproj', '.veg', '.drp', '.camproj', '.mlt', '.kdenlive'
 
 # Shown apart from the rest because a wipe would really hurt: these exist nowhere else.
 $Precious = [ordered]@{
@@ -81,7 +90,10 @@ function Get-MainRules($Chosen, [string[]]$MovedFolders, [bool]$FoldersOnly) {
         $main += "Users\$($p.Name)"; $extra += "Users\$($p.Name)\*"
         $main += $MainFolders | Where-Object { -not $FoldersOnly -or $_ -notlike 'AppData\*' } | ForEach-Object { "Users\$($p.Name)\$_" }; $extra += $Precious.Keys | ForEach-Object { "Users\$($p.Name)\$_" }
     }
-    @{ Main = [string[]]$main; Extra = [string[]]$extra }
+    $media = @(foreach ($n in @($Chosen | ForEach-Object { $_.Name }) + 'Public') { foreach ($m in $MediaFolders) { "Users\$n\$m"; "Users\$n\OneDrive*\$m" } })
+    # A media folder that was moved counts too, but only when it is still called that.
+    $media += @($MovedFolders | Where-Object { $_ -and (Split-Path $_ -Leaf) -in $MediaFolders })
+    @{ Main = [string[]]$main; Extra = [string[]]$extra; Media = [string[]]$media }
 }
 
 function Get-ExtraLabel([string]$Path, $People) {

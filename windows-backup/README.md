@@ -26,6 +26,11 @@ If it is cancelled, loses power, or the drive comes loose, the folder on the dri
 ## Quick copy
 `Start-Quick-Copy.cmd` only copies the main folders to the drive you pick, and compares every file with the original. It skips the app list, browsers (including Firefox passwords), Wi-Fi, the left out list and other drives. The best result it gives is `READ BEFORE WIPING`, because everything outside the main folders is still only on the PC. There are no restore scripts with it: open `Files` on the drive and copy back what you need.
 
+## Where the files go
+`Backups\<customer>_<PC>_<date>\Files` holds Desktop, Documents, Downloads and the rest directly. If you save several people from one PC, each gets a folder with their name in `Files`. Everything from outside the user folder, and app data such as the Firefox profile, goes in `Other files` beside it.
+
+Nothing on the backup is hidden, even if it was on the PC. Folder icon files (`desktop.ini`, `thumbs.db`) and Windows' own `ntuser` files are not copied.
+
 ## Restore
 The backup carries its own restore scripts in `Restore tools`.
 
@@ -40,6 +45,10 @@ Wi-Fi networks go back into the system, and Firefox data goes back into Firefox 
 
 ## What is copied
 From the Windows drive, the main folders of each person you choose: Desktop, Documents, Downloads, Pictures, Music, Videos, Favorites, Contacts, cloud folders such as OneDrive and Dropbox, loose files in the user folder, and the Firefox profile. If Windows says one of these folders was moved elsewhere on the drive, it is followed there. Other internal drives are saved whole, apart from games.
+
+Pictures, Music and Videos are only saved when there is at least one picture, song or video in them. If one holds only other files, the result names it, and the full backup lets you add it.
+
+OneDrive often holds a second copy of the same files. A OneDrive file is skipped only when a file with the same name and exactly the same contents is being saved from the user folder. If they differ in any way, both are kept, because either could be the newer one. The skipped ones are listed in `Reports\OneDrive duplicates.csv` with where the saved copy is. When Windows has moved Desktop, Documents or Pictures into OneDrive, those are the real folders and are always saved in full, under `Files\OneDrive`.
 
 Everything else is measured and listed before copying: games, `AppData`, `ProgramData`, folders at the top of `C:`, folders in `C:\Users` that no account uses, and documents kept inside `Program Files`. Thunderbird and Outlook email, iPhone backups and Sticky Notes come first in that list, because they often exist nowhere else. Anything not added is named in the result and in `Reports\Left out on purpose.csv`. Windows itself, caches and temporary files are never saved. The exact rules are in [`lib/Rules.ps1`](lib/Rules.ps1).
 
