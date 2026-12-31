@@ -131,6 +131,11 @@ Check 'Wi-Fi: only networks that can reconnect are kept' (($w.Saved -join ',') -
 Check 'Wi-Fi: every other network is named' ($w.Missed.Count -eq 3 -and ($w.Missed -join '|') -like '*Office: work*Locked: *Forgotten: the export failed*')
 $w = Import-Wifi "$root\Wi-Fi"
 Check 'Wi-Fi: restore adds them, for one user when all users is refused' ($w.Added.Count -eq 2 -and -not $w.Failed -and $added.Count -eq 2 -and ($added -join '|') -like '*Cafe.xml user=current*' -and ($added -join '|') -like '*Garden.xml user=all*')
+$script:nets = [ordered]@{}; [void](New-Item -ItemType Directory -Force "$work\store2\{x}"); Set-Content "$work\store2\{x}\1.xml" '<?xml version="1.0"?><Other/>'
+$w = Export-Wifi "$work\wifi2" "$work\store2"
+Check 'Wi-Fi: a record without a name is not called a failed network' (-not $w.Saved -and -not $w.Missed -and $w.Unsure -like '*Manage known networks*')
+$w = Export-Wifi "$work\wifi2" "$work\nothing"
+Check 'Wi-Fi: a PC without networks reports nothing' (-not $w.Saved -and -not $w.Missed -and -not $w.Unsure)
 Remove-Item function:netsh
 Copy-Item "$root\Wi-Fi" "$work\wifi-keep" -Recurse
 
@@ -192,7 +197,7 @@ $c = "$work\cust"; $a = "$c\Users\ann"; $hb = "$a\AppData\Roaming\Mozilla\Firefo
 function Big([string]$Path, [int]$KB) { Put $Path ('x' * ($KB * 1024)) }
 Put "$a\NTUSER.DAT"; Put "$c\Users\ben\NTUSER.DAT"; Put "$c\Users\ben\Documents\ben.txt"; Put "$c\Users\erik\Documents\erik.txt"; Put "$c\Users\Public\Documents\pub.txt"
 foreach ($m in 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'OneDrive - Work') { Put "$a\$m\sub\$m.txt" $m }
-Put "$a\loose.txt"; Put "$hb\places.sqlite" 'fox'
+Put "$a\loose.txt"; Put "$a\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Bookmarks" '{"roots":{"bookmark_bar":{"children":[{"type":"url","name":"x","url":"https://x.example"}]}}}'; Put "$hb\places.sqlite" 'fox'
 Big "$c\Terry\Downloads\t.txt" 900; Big "$a\Games\g.dat" 500; Big "$a\AppData\Roaming\App\s.ini" 400; Big "$a\AppData\Local\Microsoft\Outlook\mail.pst" 10
 Big "$c\ProgramData\Apple\AMP\a.bin" 300; Put "$c\Program Files (x86)\Steam\appcache\x.jpg"; Put "$c\Program Files (x86)\Steam\userdata\1\save.dat"; Put "$c\Program Files\Shop\shop.mdb"
 function Pick-Run([string[]]$Answers, [string]$Folder) {
@@ -210,6 +215,7 @@ Check 'only the main folders and Firefox are saved' ($got -eq (($want | Sort-Obj
 Check 'one person can be chosen, and a wrong number asks again' ($all -like '*1) ann*2) ben*' -and $all -like '*Please type numbers from 1 to 2*')
 foreach ($p in 'Terry', 'Users\ann\Games', 'Users\ann\AppData', 'Users\ben', 'Users\erik', 'ProgramData\Apple', 'Program Files (x86)\Steam', 'Program Files\Shop') { Check "shown as left out: $p" ([bool]($q -match ('^\s+\d+\) .*' + [regex]::Escape("$c\$p") + '(\s|$)'))) }
 Check 'old email on this PC is shown first' ([bool]($q -match '^\s+1\) .*Outlook email'))
+Check 'a missing password list is unknown, not 0' ($all -like '*ann / Brave / Default: 1 bookmarks, unknown passwords*' -and $all -like '*PASSWORDS NOT SAVED: ann / Brave*')
 Check 'a folder with no account is called that' ([bool]($q -match 'Users\\erik  no account') -and [bool]($q -match 'Users\\ben  another person'))
 $r1 = Get-Content "$(Split-Path (Split-Path $t1))\RESULT*.txt" -Raw; $csv = Import-Csv "$(Split-Path (Split-Path $t1))\Reports\Left out on purpose.csv"
 Check 'result and report name what was left out' ($r1 -like '*LEFT OUT, and gone after a wipe:*Terry*' -and [long]($csv | Where-Object Path -eq "$c\Terry").Size -eq 900KB)
@@ -217,6 +223,24 @@ $n = [regex]::Match($all, '(?m)^\s+(\d+)\) .*\\Terry(\s|$)').Groups[1].Value
 $t2 = Pick-Run @('1', '99', "$n") 'N:\Pick2'; $got2 = Tree $t2
 Check 'one left out folder can be added by number' ($got2 -eq ((@($want) + 'Terry\Downloads\t.txt' | Sort-Object) -join '|') -and (Get-Content "$work\q.out" -Raw) -like '*Not understood: 99*')
 Remove-Item N:\Pick1, N:\Pick2 -Recurse -Force
+
+# ---- quick copy
+Put "$c\Users\ann\Documents\old flag.txt" 'flag'; attrib +o "$c\Users\ann\Documents\old flag.txt"
+@('1') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Quick -SourceRoot $c -Destination N:\Quick -Customer Ann < $work\q.txt > $work\q.out 2>&1"
+$q = Get-Content "$work\q.out"; $q | Out-Host; $k = (Get-ChildItem N:\Quick -Directory)[0].FullName; $all = $q -join "`n"
+$wantQ = @($want | Where-Object { $_ -notlike '*AppData*' }) + 'Users\ann\Documents\old flag.txt'
+Check 'quick copy: exactly the main folders, no browser data' ((Tree "$k\Files\C") -eq (($wantQ | Sort-Object) -join '|'))
+Check 'quick copy: nothing else is made' (-not (Test-Path "$k\Browsers") -and -not (Test-Path "$k\Wi-Fi") -and -not (Test-Path "$k\Restore tools") -and -not (Test-Path "$k\Reports\Apps.csv") -and $all -notlike '*LEFT OUT unless*')
+Check 'quick copy: every file is compared, and it never says safe to wipe' ((Test-Path "$k\RESULT - READ BEFORE WIPING.txt") -and @(Get-Content "$k\SHA256SUMS.txt").Count -eq $wantQ.Count -and $all -like '*Only the main folders were copied*' -and $all -notlike '*SAFE TO WIPE*')
+$dam = "$k\Files\C\Users\ann\Documents\sub\Documents.txt"; $when = (Get-Item $dam).LastWriteTimeUtc; [IO.File]::WriteAllText($dam, 'DocumentX'); (Get-Item $dam).LastWriteTimeUtc = $when
+Get-ChildItem "$k\RESULT*" | Remove-Item; Set-Content "$k\RESULT - NOT FINISHED.txt" 'x'; Remove-Item "$k\Files\C\Users\ann\Music" -Recurse -Force
+$code = Run '-Destination', 'N:\Quick', '-SourceRoot', $c, '-Customer', 'Full'
+Check 'a full backup never continues a quick copy' ($code -eq 2 -and @(Get-ChildItem N:\Quick -Directory).Count -eq 2 -and (Test-Path "$k\RESULT - NOT FINISHED.txt"))
+@('1') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Quick -SourceRoot $c -Destination N:\Quick < $work\q.txt > $work\q.out 2>&1"
+Check 'quick copy: continues its own unfinished copy and repairs a damaged file' ([IO.File]::ReadAllText($dam) -ceq 'Documents' -and (Tree "$k\Files\C") -eq (($wantQ | Sort-Object) -join '|') -and (Test-Path "$k\RESULT - READ BEFORE WIPING.txt"))
+Remove-Item N:\Quick -Recurse -Force
 
 # ---- picking a drive from the list
 @('1', '', '99', '', '1', 'Ann') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii

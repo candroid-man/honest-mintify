@@ -6,13 +6,15 @@
   Start it with Start-Backup.cmd from the USB drive. Options are only needed for special cases.
 .PARAMETER Destination
   Folder to back up into. Without it you pick a drive from a list.
+.PARAMETER Quick
+  Only copy the main folders and check them. No app list, browsers or Wi-Fi. Start-Quick-Copy.cmd uses this.
 .PARAMETER Everything
   Save every person and every folder found, not only the main folders. Asks nothing about them.
 .PARAMETER SourceRoot
   For testing: treat this folder as if it were the whole C: drive.
 #>
 [CmdletBinding()]
-param([string]$Destination, [string]$Customer, [switch]$Everything, [switch]$Unattended, [string]$SourceRoot)
+param([string]$Destination, [string]$Customer, [switch]$Quick, [switch]$Everything, [switch]$Unattended, [string]$SourceRoot)
 
 $ErrorActionPreference = 'Stop'
 foreach ($f in 'Common', 'Rules', 'Protect', 'Browsers', 'Apps', 'Wifi') { . "$PSScriptRoot\lib\$f.ps1" }
@@ -35,7 +37,7 @@ function Get-Drives {
 
 function Get-Unfinished([string]$Folder) {
     Get-ChildItem -LiteralPath $Folder -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) } | ForEach-Object { $_.FullName }
+        Where-Object { $_.Name -like "*_$($env:COMPUTERNAME)_*" -and ($_.Name -like '*_main-folders') -eq [bool]$Quick -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RESULT - NOT FINISHED.txt')) } | ForEach-Object { $_.FullName }
 }
 
 # Can this drive hold what the scan found? $Resume is an unfinished backup on it, whose files need no extra room.
@@ -60,8 +62,11 @@ function Show-Biggest {
 # Shows what is outside the main folders, and marks what should come along after all.
 function Select-Extras($People) {
     $all = @($scan.Extras | Where-Object { $_.Count + $_.Unread -gt 0 } | ForEach-Object {
-        $l = Get-ExtraLabel $_.Path $People
-        [pscustomobject]@{ X = $_; Label = $(if ($_.Unread) { "$l (parts could not be read)".Trim() } else { $l }); First = $l -in $Precious.Values }
+        $x = $_; $l = Get-ExtraLabel $x.Path $People
+        if ($l -eq $Precious['AppData\Local\Microsoft\Outlook']) {
+            $l = if (@($scan.Files | Where-Object { [object]::ReferenceEquals($_.Extra, $x) -and $_.Rel -like '*.pst' }).Count) { 'Outlook email that exists only on this PC (.pst)' } else { 'Outlook copy of an online mailbox (.ost), normally downloads again' }
+        }
+        [pscustomobject]@{ X = $x; Label = $(if ($x.Unread) { "$l (parts could not be read)".Trim() } else { $l }); First = $l -in $Precious.Values -or $l -like 'Outlook email*' }
     } | Sort-Object { -not $_.First }, { -$_.X.Bytes })
     if (-not $all) { return }
     if ($Everything) { foreach ($e in $all) { $e.X.Keep = $true }; return }
@@ -85,7 +90,7 @@ function Select-Extras($People) {
 
 try {
     Assert-Admin
-    Say "`n  Honest Repair - pre-wipe backup $Version`n" Cyan
+    Say "`n  Honest Repair - $(if ($Quick) { 'quick copy of the main folders' } else { 'pre-wipe backup' }) $Version`n" Cyan
     try { Import-Core } catch { Die "The copy engine could not start: $($_.Exception.Message)" }
     Stop-Protection     # cleans up after a run that was cut short
 
@@ -103,6 +108,7 @@ try {
     else {
         $roots += @{ Name = $SysDrive[0]; Live = "$SysDrive\"; Drive = $SysDrive }
         foreach ($d in $drives | Where-Object { $_.Letter -ne $SysDrive -and $_.Disk -ne $target.Disk -and $_.Bus -ne 'USB' -and $_.FS }) {
+            if ($Quick) { $declined += $d; continue }
             if (Ask "This PC also has drive $($d.Letter) $($d.Label) ($(Size ($d.Size - $d.Free)) used). Back it up too?" $true) { $roots += @{ Name = $d.Letter[0]; Live = "$($d.Letter)\"; Drive = $d.Letter } }
             else { $declined += $d }
         }
@@ -162,14 +168,16 @@ try {
         else { [void]$Notes.Add("$($r.Drive) was copied without a snapshot. Files that were open may be listed as problems.") }
         $scan.Sources.Add($s)
     }
-    $rules = Get-MainRules $chosen $moved
+    $rules = Get-MainRules $chosen $moved $Quick
+    $scan.MainOnly = $Quick
     $scan.SetMain($rules.Main, $rules.Extra, $GameFolders)
     $scan.SetRules($SkipFolders, $DataOnlyFolders, $KeepFolders, $SkipFiles, $DataTypes, $(if ($SourceRoot) { $Destination } else { $null }))
     Watch-Worker $scan 0 { 0 } { '{0:N0} files, {1} ' -f $scan.Count, (Size $scan.Bytes) }
-    Select-Extras $people
+    if (-not $Quick) { Select-Extras $people }
     $scan.DropExtras()
-    $out = @($scan.Extras | Where-Object { -not $_.Keep -and $_.Count + $_.Unread -gt 0 } | Sort-Object { -$_.Bytes })
-    if ($out) {
+    if ($Quick) { [void]$Notes.Add('Only the main folders were copied. Everything else on this PC would be gone after a wipe.') }
+    $out = @($scan.Extras | Where-Object { -not $_.Keep -and $_.Count + $_.Unread -gt 0 } | Sort-Object { $p = $_.Path; -not ($Precious.Keys | Where-Object { $p -like "*\Users\*\$_" }) }, { -$_.Bytes })
+    if ($out -and -not $Quick) {
         $names = @($out | Select-Object -First 6 | ForEach-Object { "$($_.Path) ($(Size $_.Bytes))" }) -join ', '
         [void]$Notes.Add("LEFT OUT, and gone after a wipe: $names$(if ($out.Count -gt 6) { ", and $($out.Count - 6) smaller folders" }). See Reports\Left out on purpose.csv.")
     }
@@ -233,10 +241,10 @@ try {
         if (-not $Customer) { $Customer = if ($Unattended) { 'Customer' } else { Read-Host '   ? Type the customer name or ticket number, then press Enter' } }
         $Customer = SafeName $Customer; if (-not $Customer) { $Customer = 'Customer' }
     } else { $Customer = (Split-Path $resume -Leaf) -replace "_$([regex]::Escape($env:COMPUTERNAME))_.*$" }
-    $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}' -f $Customer, $env:COMPUTERNAME, (Get-Date)) }
+    $Root = if ($resume) { $resume } else { Join-Path $Destination ('{0}_{1}_{2:yyyy-MM-dd_HHmm}{3}' -f $Customer, $env:COMPUTERNAME, (Get-Date), $(if ($Quick) { '_main-folders' })) }
     $FilesDir = Join-Path $Root 'Files'; $Reports = Join-Path $Root 'Reports'; $BrowserDir = Join-Path $Root 'Browsers'
 
-    foreach ($d in $declined | Where-Object Disk -ne $target.Disk) { [void]$Notes.Add("Drive $($d.Letter) $($d.Label) was NOT backed up (your choice). Do not wipe it.") }
+    foreach ($d in $declined | Where-Object Disk -ne $target.Disk) { [void]$Notes.Add("Drive $($d.Letter) $($d.Label) was NOT backed up$(if (-not $Quick) { ' (your choice)' }). Do not wipe it.") }
     if (-not $SourceRoot) {
         foreach ($p in Get-Partition | Where-Object { -not $_.DriveLetter -and $_.Type -eq 'Basic' -and $_.DiskNumber -ne $target.Disk -and $_.Size -gt 2GB }) {
             [void]$Notes.Add("Disk $($p.DiskNumber) has a $(Size $p.Size) partition without a drive letter. It was NOT backed up; look inside before wiping.")
@@ -248,37 +256,39 @@ try {
     }
 
     # ---------------------------------------------------------------- reports and browsers
-    foreach ($d in $FilesDir, $Reports, $BrowserDir) { [void](New-Item -ItemType Directory -Force $d) }
+    foreach ($d in @($FilesDir, $Reports) + @(if (-not $Quick) { $BrowserDir })) { [void](New-Item -ItemType Directory -Force $d) }
     Get-ChildItem -LiteralPath $Root -Filter 'RESULT - *.txt' | Remove-Item
-    "This backup did not finish. DO NOT WIPE THE PC.`r`nRun Start-Backup.cmd again with this drive to continue it." | Set-Content -LiteralPath (Join-Path $Root 'RESULT - NOT FINISHED.txt')
+    "This backup did not finish. DO NOT WIPE THE PC.`r`nRun $(if ($Quick) { 'Start-Quick-Copy.cmd' } else { 'Start-Backup.cmd' }) again with this drive to continue it." | Set-Content -LiteralPath (Join-Path $Root 'RESULT - NOT FINISHED.txt')
     $scan.CloudOnly | Select-Object Path, Size | Export-Csv (Join-Path $Reports 'Cloud-only files.csv') -NoTypeInformation -Encoding UTF8
     $scan.Links     | Select-Object Path | Export-Csv (Join-Path $Reports 'Links.csv') -NoTypeInformation -Encoding UTF8
     $scan.Skipped   | Select-Object Path, Reason, Size | Export-Csv (Join-Path $Reports 'Left out on purpose.csv') -NoTypeInformation -Encoding UTF8
 
-    Section 'Installed apps'
-    try { $apps = @(Export-Apps $Reports); Good "$($apps.Count) apps listed in Reports\Apps.csv." }
-    catch { $apps = @(); Warn $_.Exception.Message; [void]$Notes.Add("The app list failed: $($_.Exception.Message)") }
+    if (-not $Quick) {
+        Section 'Installed apps'
+        try { $apps = @(Export-Apps $Reports); Good "$($apps.Count) apps listed in Reports\Apps.csv." }
+        catch { $apps = @(); Warn $_.Exception.Message; [void]$Notes.Add("The app list failed: $($_.Exception.Message)") }
 
-    Section 'Browsers'
-    $browsers = @()
-    $src = $scan.Sources[0]
-    try {
-        $browsers = @(Export-Browsers $chosen $src $BrowserDir)
-        foreach ($b in $browsers) { Say ("   {0} / {1} / {2}: {3} bookmarks, {4} passwords" -f $b.User, $b.Browser, $b.Profile, $b.Bookmarks, $b.Logins) }
-        if (-not $browsers) { Say '   No browser profiles found.' }
-    } catch { Warn $_.Exception.Message; [void]$Notes.Add("The browser step failed, so passwords and bookmarks may be missing: $($_.Exception.Message)") }
-    $browsers | Select-Object User, Browser, Profile, Bookmarks, Logins, @{ n = 'Passwords saved'; e = { $_.Captured } }, Note | Export-Csv (Join-Path $Reports 'Browsers.csv') -NoTypeInformation -Encoding UTF8
-    foreach ($b in $browsers) {
-        if ($b.Captured -eq 'NO') { [void]$Notes.Add("PASSWORDS NOT SAVED: $($b.User) / $($b.Browser) / $($b.Profile), $(if ($b.Logins -lt 0) { 'unknown number' } else { $b.Logins }) in the browser. $($b.Note)") }
-        if ($b.Bookmarks -lt 0) { [void]$Notes.Add("Bookmarks not converted: $($b.User) / $($b.Browser) / $($b.Profile). The browser's own file is still in the backup.") }
+        Section 'Browsers'
+        $browsers = @()
+        $src = $scan.Sources[0]
+        try {
+            $browsers = @(Export-Browsers $chosen $src $BrowserDir)
+            foreach ($b in $browsers) { Say ("   {0} / {1} / {2}: {3} bookmarks, {4} passwords" -f $b.User, $b.Browser, $b.Profile, $(if ($b.Bookmarks -lt 0) { 'unknown' } else { $b.Bookmarks }), $(if ($b.Logins -lt 0) { 'unknown' } else { $b.Logins })) }
+            if (-not $browsers) { Say '   No browser profiles found.' }
+        } catch { Warn $_.Exception.Message; [void]$Notes.Add("The browser step failed, so passwords and bookmarks may be missing: $($_.Exception.Message)") }
+        $browsers | Select-Object User, Browser, Profile, Bookmarks, Logins, @{ n = 'Passwords saved'; e = { $_.Captured } }, Note | Export-Csv (Join-Path $Reports 'Browsers.csv') -NoTypeInformation -Encoding UTF8
+        foreach ($b in $browsers) {
+            if ($b.Captured -eq 'NO') { [void]$Notes.Add("PASSWORDS NOT SAVED: $($b.User) / $($b.Browser) / $($b.Profile), $(if ($b.Logins -lt 0) { 'unknown number' } else { $b.Logins }) in the browser. $($b.Note)") }
+            if ($b.Bookmarks -lt 0) { [void]$Notes.Add("Bookmarks not converted: $($b.User) / $($b.Browser) / $($b.Profile). The browser's own file is still in the backup.") }
+        }
+
+        Section 'Wi-Fi networks'
+        try {
+            $wifi = Export-Wifi (Join-Path $Root 'Wi-Fi')
+            if ($wifi.Saved) { Good "$($wifi.Saved.Count) saved. They reconnect on their own after the restore." } elseif ($wifi.Unsure) { Warn 'Could not tell whether this PC has saved networks.'; [void]$Notes.Add($wifi.Unsure) } elseif (-not $wifi.Missed) { Say '   None on this PC.' }
+            foreach ($m in $wifi.Missed) { [void]$Notes.Add("WI-FI NOT SAVED: $m") }
+        } catch { Warn $_.Exception.Message; [void]$Notes.Add("Wi-Fi networks were not saved: $($_.Exception.Message)") }
     }
-
-    Section 'Wi-Fi networks'
-    try {
-        $wifi = Export-Wifi (Join-Path $Root 'Wi-Fi')
-        if ($wifi.Saved) { Good "$($wifi.Saved.Count) saved. They reconnect on their own after the restore." } elseif (-not $wifi.Missed) { Say '   None on this PC.' }
-        foreach ($m in $wifi.Missed) { [void]$Notes.Add("WI-FI NOT SAVED: $m") }
-    } catch { Warn $_.Exception.Message; [void]$Notes.Add("Wi-Fi networks were not saved: $($_.Exception.Message)") }
 
     # ---------------------------------------------------------------- copy
     Section 'Copying (you can leave it alone from here)'
@@ -301,16 +311,18 @@ try {
     if ($check.Ok + $check.Bad + $check.Vanished -ne $scan.Count) { [void]$Problems.Add('Internal check failed: not every file was accounted for.') }
 
     # Everything needed for the restore travels with the backup.
-    $tools = Join-Path $Root 'Restore tools'
-    [void](New-Item -ItemType Directory -Force (Join-Path $tools 'lib'))
-    foreach ($f in 'Restore-Windows.ps1', 'Start-Restore.cmd', 'restore-mint.sh', 'lib\Core.cs', 'lib\Common.ps1', 'lib\Wifi.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $tools $f) -Force }
+    if (-not $Quick) {
+        $tools = Join-Path $Root 'Restore tools'
+        [void](New-Item -ItemType Directory -Force (Join-Path $tools 'lib'))
+        foreach ($f in 'Restore-Windows.ps1', 'Start-Restore.cmd', 'restore-mint.sh', 'lib\Core.cs', 'lib\Common.ps1', 'lib\Wifi.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $tools $f) -Force }
+    }
 
     # ---------------------------------------------------------------- result
     $verdict, $color, $exit = if ($Problems.Count) { 'DO NOT WIPE', 'Red', 1 } elseif ($Notes.Count) { 'READ BEFORE WIPING', 'Yellow', 2 } else { 'SAFE TO WIPE', 'Green', 0 }
     $report = @(
         "RESULT: $verdict", '', "Customer: $Customer", "PC: $env:COMPUTERNAME", "Finished: $(Get-Date -Format 'yyyy-MM-dd HH:mm')  (took $([int]((Get-Date) - $started).TotalMinutes) minutes)", "Script version: $Version", ''
         ('Files checked and identical: {0:N0} of {1:N0} ({2})' -f $check.Ok, $scan.Count, (Size $scan.Bytes))
-        ('Copied again after the first try failed: {0:N0}' -f $check.Recopied), "Apps listed: $($apps.Count)", ''
+        ('Copied again after the first try failed: {0:N0}' -f $check.Recopied), $(if (-not $Quick) { "Apps listed: $($apps.Count)" }), ''
         "PROBLEMS ($($Problems.Count))"; $(if ($Problems.Count) { $Problems | ForEach-Object { "  - $_" } } else { '  none' }); ''
         "READ BEFORE WIPING ($($Notes.Count))"; $(if ($Notes.Count) { $Notes | ForEach-Object { "  - $_" } } else { '  none' })
     )

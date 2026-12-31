@@ -83,6 +83,7 @@ function Export-Browsers([object[]]$Users, $Src, [string]$OutDir) {
                 if (-not $dbs -and -not (Test-Path -LiteralPath $marks)) { continue }
                 $row = [pscustomobject]@{ User = $u.Name; Browser = $b.Name; Folder = $d.Name; Profile = $(if ($labels[$d.Name]) { $labels[$d.Name] } else { $d.Name })
                     Logins = 0; Bookmarks = 0; Captured = 'none saved'; Note = '' }
+                if (-not $dbs) { $row.Logins = -1; $row.Note = 'no password list was found for this profile, so look in the browser itself' }
                 foreach ($db in $dbs) {
                     try { $row.Logins += [int](Read-Db $db $Src 'SELECT count(*) FROM logins WHERE blacklisted_by_user=0')[0][0] }
                     catch { $row.Logins = -1; $row.Note = "could not count saved passwords: $($_.Exception.Message)"; break }
