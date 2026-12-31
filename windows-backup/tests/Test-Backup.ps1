@@ -11,7 +11,7 @@ function New-TestDisk([string]$Letter, [int]$MB, [string]$FS = 'exfat') {
     diskpart /s "$work\dp.txt" | Out-Null; if (-not (Test-Path "${Letter}:\")) { throw "test disk $Letter failed" }
 }
 function Run([string[]]$More) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here\Backup.ps1" -Unattended @More | Out-Host
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here\Backup.ps1" -Unattended -Everything @More | Out-Host
     $LASTEXITCODE
 }
 
@@ -153,7 +153,7 @@ Check 'half-copied file that looks complete is caught and replaced' ($code -eq 2
 
 # ---- kill the whole program in the middle of copying, as closing the window or Task Manager would
 Remove-Item N:\Backups -Recurse -Force
-$p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Unattended -Destination N:\Backups -SourceRoot $drive -Customer Killed"
+$p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -Unattended -Everything -Destination N:\Backups -SourceRoot $drive -Customer Killed"
 $t0 = Get-Date; while (-not (Get-Process robocopy -ErrorAction SilentlyContinue) -and ((Get-Date) - $t0).TotalSeconds -lt 180) { Start-Sleep -Milliseconds 20 }
 $seen = [bool](Get-Process robocopy -ErrorAction SilentlyContinue); $p.Kill(); $p.WaitForExit(); Start-Sleep 2
 $k = (Get-ChildItem N:\Backups -Directory)[0].FullName
@@ -172,6 +172,58 @@ Check 'cancel stops the copy at once' (-not $c.Running -and $c.JobsDone -lt 200 
 # ---- the whole real C: drive onto a disk that is far too small: scans everything, copies nothing
 $code = Run '-Destination', 'W:\Backups', '-Customer', 'Small'
 Check 'too little space stops before copying' ($code -eq 1 -and -not (Test-Path W:\Backups))
+
+# ---- the drive list: measured first, and a drive that cannot hold the backup cannot be picked
+New-TestDisk 'X' 6000 'fat32'; New-TestDisk 'S' 1500
+$big = "$work\big"; Put "$big\Users\ann\Videos\note.txt"
+$fs = [IO.File]::Create("$big\Users\ann\Videos\film.mp4"); fsutil sparse setflag "$big\Users\ann\Videos\film.mp4" | Out-Null; $fs.SetLength(4GB); $fs.Close()
+@('q', '', 'q', '', 'q', '', 'q') | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -SourceRoot $big < $work\q.txt > $work\q.out 2>&1"
+$q = Get-Content "$work\q.out"; $q | Out-Host; $all = $q -join "`n"
+Check 'data is measured before the drive list' ($all.IndexOf('files to save') -gt 0 -and $all.IndexOf('files to save') -lt $all.IndexOf('== Where to save it'))
+Check 'too small drive is refused with the shortfall' ([bool]($q -match '^   -  S: .*too small.* short'))
+Check 'FAT32 drive is refused for a 4 GB file' ([bool]($q -match '^   -  X: .*FAT32, which cannot hold'))
+Check 'quitting there copies nothing' ($all -like '*Nothing was copied*' -and -not (Test-Path S:\Backups) -and -not (Test-Path X:\Backups))
+$code = Run '-Destination', 'X:\Backups', '-SourceRoot', $big
+Check 'FAT32 given by hand is refused too' ($code -eq 1 -and -not (Test-Path X:\Backups))
+
+# ---- by default only the main folders are saved, and everything else is shown with its size
+$c = "$work\cust"; $a = "$c\Users\ann"; $hb = "$a\AppData\Roaming\Mozilla\Firefox\Profiles\p"
+function Big([string]$Path, [int]$KB) { Put $Path ('x' * ($KB * 1024)) }
+Put "$a\NTUSER.DAT"; Put "$c\Users\ben\NTUSER.DAT"; Put "$c\Users\ben\Documents\ben.txt"; Put "$c\Users\erik\Documents\erik.txt"; Put "$c\Users\Public\Documents\pub.txt"
+foreach ($m in 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'OneDrive - Work') { Put "$a\$m\sub\$m.txt" $m }
+Put "$a\loose.txt"; Put "$hb\places.sqlite" 'fox'
+Big "$c\Terry\Downloads\t.txt" 900; Big "$a\Games\g.dat" 500; Big "$a\AppData\Roaming\App\s.ini" 400; Big "$a\AppData\Local\Microsoft\Outlook\mail.pst" 10
+Big "$c\ProgramData\Apple\AMP\a.bin" 300; Put "$c\Program Files (x86)\Steam\appcache\x.jpg"; Put "$c\Program Files (x86)\Steam\userdata\1\save.dat"; Put "$c\Program Files\Shop\shop.mdb"
+function Pick-Run([string[]]$Answers, [string]$Folder) {
+    @($Answers) + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii; Remove-Item $Folder -Recurse -Force -ErrorAction SilentlyContinue
+    cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -SourceRoot $c -Destination $Folder -Customer Ann < $work\q.txt > $work\q.out 2>&1"
+    Get-Content "$work\q.out" | Out-Host
+    "$((Get-ChildItem $Folder -Directory)[0].FullName)\Files\C"
+}
+function Tree([string]$Root) { @(Get-ChildItem $Root -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Root.Length + 1) } | Sort-Object) -join '|' }
+# whose files: the list is sorted by last use, so look ann up instead of assuming a number
+(Get-Item "$a\NTUSER.DAT").LastWriteTime = Get-Date; (Get-Item "$c\Users\ben\NTUSER.DAT").LastWriteTime = (Get-Date).AddDays(-900)
+$t1 = Pick-Run @('7', '1', '') 'N:\Pick1'; $q = Get-Content "$work\q.out"; $all = $q -join "`n"; $got = Tree $t1; Write-Host $got
+$want = @(foreach ($m in 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'OneDrive - Work') { "Users\ann\$m\sub\$m.txt" }) + 'Users\ann\loose.txt', 'Users\ann\NTUSER.DAT', 'Users\ann\AppData\Roaming\Mozilla\Firefox\Profiles\p\places.sqlite', 'Users\Public\Documents\pub.txt'
+Check 'only the main folders and Firefox are saved' ($got -eq (($want | Sort-Object) -join '|'))
+Check 'one person can be chosen, and a wrong number asks again' ($all -like '*1) ann*2) ben*' -and $all -like '*Please type numbers from 1 to 2*')
+foreach ($p in 'Terry', 'Users\ann\Games', 'Users\ann\AppData', 'Users\ben', 'Users\erik', 'ProgramData\Apple', 'Program Files (x86)\Steam', 'Program Files\Shop') { Check "shown as left out: $p" ([bool]($q -match ('^\s+\d+\) .*' + [regex]::Escape("$c\$p") + '(\s|$)'))) }
+Check 'old email on this PC is shown first' ([bool]($q -match '^\s+1\) .*Outlook email'))
+Check 'a folder with no account is called that' ([bool]($q -match 'Users\\erik  no account') -and [bool]($q -match 'Users\\ben  another person'))
+$r1 = Get-Content "$(Split-Path (Split-Path $t1))\RESULT*.txt" -Raw; $csv = Import-Csv "$(Split-Path (Split-Path $t1))\Reports\Left out on purpose.csv"
+Check 'result and report name what was left out' ($r1 -like '*LEFT OUT, and gone after a wipe:*Terry*' -and [long]($csv | Where-Object Path -eq "$c\Terry").Size -eq 900KB)
+$n = [regex]::Match($all, '(?m)^\s+(\d+)\) .*\\Terry(\s|$)').Groups[1].Value
+$t2 = Pick-Run @('1', '99', "$n") 'N:\Pick2'; $got2 = Tree $t2
+Check 'one left out folder can be added by number' ($got2 -eq ((@($want) + 'Terry\Downloads\t.txt' | Sort-Object) -join '|') -and (Get-Content "$work\q.out" -Raw) -like '*Not understood: 99*')
+Remove-Item N:\Pick1, N:\Pick2 -Recurse -Force
+
+# ---- picking a drive from the list
+@('1', '', '99', '', '1', 'Ann') + @('') * 5 | Set-Content "$work\q.txt" -Encoding Ascii
+cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$here\Backup.ps1`" -SourceRoot $c < $work\q.txt > $work\q.out 2>&1"
+Get-Content "$work\q.out" | Out-Host
+$done = @(Get-Volume | Where-Object DriveLetter | ForEach-Object { Get-ChildItem "$($_.DriveLetter):\Backups\Ann_*\Files\C\Users\ann\loose.txt" -ErrorAction SilentlyContinue })
+Check 'picking from the list works, and a wrong number just asks again' ($done.Count -eq 1)
 
 # ---- restore to Windows
 $lock.Close(); $t = "$work\newuser"; $o = "$t\Desktop\OLD FILES"

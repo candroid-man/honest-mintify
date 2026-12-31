@@ -106,7 +106,7 @@ try {
     }
 
     Section 'Not restored automatically'
-    Say '   App settings (AppData) stay in the backup. Also look at:'
+    Say '   App settings (AppData), if you saved them, stay in the backup. Also look at:'
     Get-ChildItem -LiteralPath (Join-Path $Backup "Files\$drive") -Force | Where-Object { $_.Name -ne 'Users' } | ForEach-Object { Say "     $($_.FullName)" }
     Get-ChildItem -LiteralPath (Join-Path $Backup 'Files') -Directory | Where-Object Name -ne $drive | ForEach-Object { Say "     $($_.FullName)" }
     if (Test-Path -LiteralPath (Join-Path $Backup 'Reports\winget-apps.json')) { Say "   Reinstall apps: winget import -i `"$(Join-Path $Backup 'Reports\winget-apps.json')`" --ignore-unavailable" }
